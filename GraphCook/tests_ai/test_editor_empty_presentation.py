@@ -119,8 +119,8 @@ def test_delegate_unsets_preserves_values_and_commits_edits(qtbot: QtBot) -> Non
         # Fixed IDs keep this test independent of the optional name generator.
         source = NodeId("source")
         target = NodeId("target")
-        engine._graph_config.add_node(source, __operator__=OperatorHandle("source"))
-        engine._graph_config.add_node(target, __operator__=OperatorHandle("target"), text="kept")
+        engine._graph_config.add_node(source, {OPERATOR_ATTRIBUTE: OperatorHandle("source"), 'kwargs': {}})
+        engine._graph_config.add_node(target, {OPERATOR_ATTRIBUTE: OperatorHandle("target"), 'kwargs': {"text": "kept"}})
         model = EagerGraphModel(engine)
         view = NodeInspectorView()
         qtbot.addWidget(view)

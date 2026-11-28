@@ -71,7 +71,7 @@ class HybridJob(Generic[NodeKeyT]):
         self._planning.add(node)
         try:
             try:
-                attributes = dict(self.graph.attributes(node))
+                attributes = dict(self.graph.node(node))
                 handle = attributes.pop(OPERATOR_ATTRIBUTE, None)
                 if not isinstance(handle, OperatorHandle):
                     raise UnresolvedOperatorError(
@@ -109,7 +109,7 @@ class HybridJob(Generic[NodeKeyT]):
             raise ValueError(f"Cycle detected during compute at {node!r}")
         self._computing.add(node)
         try:
-            attributes = dict(self.graph.attributes(node))
+            attributes = dict(self.graph.node(node))
             handle = attributes.pop(OPERATOR_ATTRIBUTE, None)
             if not isinstance(handle, OperatorHandle):
                 raise UnresolvedOperatorError(

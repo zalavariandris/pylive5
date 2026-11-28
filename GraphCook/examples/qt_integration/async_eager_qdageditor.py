@@ -361,12 +361,12 @@ class EngineClient(Thread):
         def map_graph_to_view(engine_graph: Graph[NodeId]) -> Graph[NodeId]:
             view_graph:Graph[NodeId] = Graph()
             for node_id in engine_graph.nodes():
-                attributes = engine_graph.attributes(node_id)
+                attributes = engine_graph.node(node_id)
                 view_attributes = dict(**attributes)
                 func = attributes[OPERATOR_ATTRIBUTE]
                 assert callable(func)
                 view_attributes[OPERATOR_ATTRIBUTE] = OperatorSignature.from_func(func, 0)
-                view_graph.add_node(node_id, **attributes)
+                view_graph.add_node(node_id, view_attributes)
             return view_graph
 
         return self.submit(lambda server: map_graph_to_view(server.graph))
@@ -420,15 +420,15 @@ class AsyncEagerGraphModel(AbstractDAGModel):
         from unique_names_generator import get_random_name
         node_id = NodeId(get_random_name())
         self._beginAddNodes([node_id])
-        self._config_graph.add_node(node_id, 
-            __operator__ = operator
-        )
+        self._config_graph.add_node(node_id, {
+            OPERATOR_ATTRIBUTE: operator
+        })
         self._endAddNodes()
         return node_id
 
     def operatorSignature(self, node: NodeName) -> OperatorSignature | None:
         """Resolve a node's handle against the current operator registry."""
-        node_data = self._config_graph.attributes(self.mapToSource(node))
+        node_data = self._config_graph.node(self.mapToSource(node))
         handle = node_data.get(OPERATOR_ATTRIBUTE)
         if handle is None:
             return None
@@ -439,7 +439,7 @@ class AsyncEagerGraphModel(AbstractDAGModel):
         """Refresh ports and inspector editors after the registry changes."""
         changed = set(operators)
         for node in self.nodes():
-            node_data = self._config_graph.attributes(self.mapToSource(node))
+            node_data = self._config_graph.node(self.mapToSource(node))
             if node_data.get(OPERATOR_ATTRIBUTE) in changed:
                 self._beginResetInlets(node)
                 self._endResetInlets()
@@ -454,7 +454,7 @@ class AsyncEagerGraphModel(AbstractDAGModel):
         return 1
 
     def nodeData(self, node_name: NodeName, column:int, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
-        node_data: Mapping[str, Any] = self._config_graph.attributes(self.mapToSource(node_name))
+        node_data: Mapping[str, Any] = self._config_graph.node(self.mapToSource(node_name))
         node_status = self._node_status.get(self.mapToSource(node_name), None)
         match column:
             case 0:
@@ -493,7 +493,7 @@ class AsyncEagerGraphModel(AbstractDAGModel):
 
     def inlets(self, node: NodeName) -> Iterable[InletName]:
         node_id = self.mapToSource(node)
-        node_data = self._config_graph.attributes(node_id)
+        node_data = self._config_graph.node(node_id)
         signature = self.operatorSignature(node)
         parameters = signature.inlets if signature is not None else {}
         inputs = [name for name in node_data if not name.startswith('_')]
@@ -508,7 +508,7 @@ class AsyncEagerGraphModel(AbstractDAGModel):
                 return None
 
     def inletData(self, node: NodeName, inlet: InletName, role:int=Qt.ItemDataRole.DisplayRole) -> Any:
-        node_data: Mapping[str, Any] = self._config_graph.attributes(self.mapToSource(node))
+        node_data: Mapping[str, Any] = self._config_graph.node(self.mapToSource(node))
         signature = self.operatorSignature(node)
         inlet_signature = signature.inlets.get(inlet) if signature is not None else None
         match role:
@@ -602,6 +602,7 @@ class AsyncEagerGraphModel(AbstractDAGModel):
                 return True
             else:
                 node_id, inlet_id = self.mapToSource(node, inlet)
+                node_data = self._config_gr
                 self._config_graph.set_attribute(node_id, inlet_id, value)
                 self.inletDataChanged.emit(node, tuple([inlet]), [])
                 return True
@@ -791,7 +792,7 @@ class Window(QMainWindow):
         worker_logger.info("Dirty operators: %s", dirty_operators)
         dirty_nodes: set[NodeId] = set()
         for node_id in self._config_graph.nodes():
-            operator_handle = self._config_graph.attributes(node_id).get(OPERATOR_ATTRIBUTE)
+            operator_handle = self._config_graph.node(node_id).get(OPERATOR_ATTRIBUTE)
             if operator_handle in dirty_operators:
                 dirty_nodes.add(node_id)
 
@@ -812,17 +813,16 @@ class Window(QMainWindow):
         # prepare subgraph
         resolved_subgraph = Graph[NodeId]()
         for node in G.nodes():
-            operator_handle = G.attributes(node)[OPERATOR_ATTRIBUTE]
+            operator_handle = G.node(node)[OPERATOR_ATTRIBUTE]
             assert isinstance(operator_handle, OperatorHandle)
-            resolved_subgraph.add_node(
-                node,
-                __operator__=operator_handle,
+            resolved_subgraph.add_node(node, {
+                OPERATOR_ATTRIBUTE: operator_handle,
                 kwargs={
                     k: v
-                    for k, v in G.attributes(node).items()
-                    if k != "__operator__"
+                    for k, v in G.node(node).items()
+                    if k != OPERATOR_ATTRIBUTE
                 }
-            )
+            })
         for node in G.nodes():
             for link in G.in_links(node):
                 resolved_subgraph.add_link(link.source, link.target, link.inlet)

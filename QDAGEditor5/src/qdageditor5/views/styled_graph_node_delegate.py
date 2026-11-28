@@ -31,15 +31,14 @@ class _Label(_Graphics):
         self.padding = padding
 
     def boundingRect(self, option: QStyleOptionViewItem) -> QRectF:
+        metrics = option.fontMetrics
         text_rect = QRectF(
-            option.fontMetrics.boundingRect(
-                QRect(),
-                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
-                self.text,
-            )
+            0.0, 0.0,
+            metrics.horizontalAdvance(self.text),
+            metrics.height(),
         )
         text_rect.adjust(-self.padding[0], -self.padding[1], self.padding[0], self.padding[1])
-
+        
         h = self.alignment & Qt.AlignmentFlag.AlignHorizontal_Mask
         if h == Qt.AlignmentFlag.AlignRight:
             x = self.pos.x() - text_rect.width()
@@ -119,7 +118,8 @@ class StyledGraphNodeDelegate(QObject):
             text=model.nodeData(node, 0, Qt.ItemDataRole.DisplayRole),
             pos=QPointF(),
             alignment=Qt.AlignmentFlag.AlignCenter,
-            pen=QPen(palette.text().color(), 0)
+            pen=QPen(palette.text().color(), 0),
+            padding=(6, 2)
         )
 
         title_rect = title_label.boundingRect(option)

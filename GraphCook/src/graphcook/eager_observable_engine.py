@@ -114,18 +114,17 @@ def _prepare_graph(config_graph: Graph[NodeId], *roots: NodeId) -> Graph[NodeId]
     nodes = topological_sort(config_graph, *roots)
     prepared_graph = Graph[NodeId]()
     for node in nodes:
-        operator_handle = config_graph.attributes(node)[OPERATOR_ATTRIBUTE]
+        operator_handle = config_graph.node(node)[OPERATOR_ATTRIBUTE]
         assert isinstance(operator_handle, OperatorHandle)
         
-        prepared_graph.add_node(
-            node,
-            __operator__ = operator_handle,
-            kwargs = {
+        prepared_graph.add_node(node, {
+            OPERATOR_ATTRIBUTE: operator_handle,
+            'kwargs': {
                 k: v 
-                for k, v in config_graph.attributes(node).items()
+                for k, v in config_graph.node(node).items()
                 if k!=OPERATOR_ATTRIBUTE
             }
-        )
+        })
 
     for node in nodes:
         for link in config_graph.in_links(node):
@@ -173,7 +172,7 @@ def _execute_graph(
             continue
 
         # get node attributes
-        attributes = resolved_graph.attributes(current)
+        attributes = resolved_graph.node(current)
 
         # resolve operator handle
         operator_handle: OperatorHandle = attributes["__operator__"]
@@ -506,7 +505,7 @@ class EagerEngine:
         return self._graph_config.nodes()
 
     def attributes(self, node: NodeId) -> EagerNodeData:
-        return self._graph_config.attributes(node)
+        return self._graph_config.node(node)
 
     def in_links(self, node: NodeId) -> Iterable[tuple[NodeId, NodeId, str]]:
         for link in self._graph_config.in_links(node):
@@ -528,11 +527,10 @@ class EagerEngine:
         # node_id = NodeId(str(uuid.uuid4()))
         from unique_names_generator import get_random_name
         node_id = get_random_name()
-        self._graph_config.add_node(
-            node_id, 
-            **{OPERATOR_ATTRIBUTE: OperatorHandle(funcname)},
-            **kwargs
-        )
+        self._graph_config.add_node(node_id, {
+            OPERATOR_ATTRIBUTE: OperatorHandle(funcname),
+            'kwargs': dict(kwargs)
+        })
         for inlet, src in kwargs.items():
             if isinstance(src, NodeId):
                 self._graph_config.add_link(src, node_id, inlet)

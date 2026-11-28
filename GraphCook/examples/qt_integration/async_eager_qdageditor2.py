@@ -1,5 +1,7 @@
+from abc import abstractmethod
 import asyncio
 from copy import copy
+from dataclasses import dataclass
 from inspect import Parameter
 from textwrap import dedent
 from typing import Any, Callable, Iterable, Mapping, Iterable, Literal, Any, cast
@@ -7,21 +9,25 @@ from typing import Any, Callable, Iterable, Mapping, Iterable, Literal, Any, cas
 from threading import Thread
 from queue import Queue
 import concurrent.futures
+import json
 import logging
+import os
+from tempfile import NamedTemporaryFile
+from xml.dom.minidom import Document
 
 from unique_names_generator import get_random_name
 from graphcook.core.changes import ObservableValue
 from qasync import QEventLoop, asyncSlot
 
 from qtpy.QtCore import QAbstractListModel, QModelIndex, QPointF, QTimer, Qt, QObject
-from qtpy.QtCore import QStringListModel
+from qtpy.QtCore import QSettings, QStringListModel
 from qtpy.QtCore import Qt
 from qtpy.QtCore import Signal, Slot
 from qtpy.QtGui import QTextDocument
-from qtpy.QtGui import QTextCursor
-from qtpy.QtWidgets import QAbstractScrollArea, QDialog, QFrame, QGridLayout, QHBoxLayout, QListView, QMenuBar, QSizePolicy, QSplitter, QStackedLayout, QStackedWidget, QStatusBar, QTabWidget, QVBoxLayout, QWidget
+from qtpy.QtGui import QAction, QCloseEvent, QTextCursor
+from qtpy.QtWidgets import QAbstractScrollArea, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QListView, QMenuBar, QSizePolicy, QSplitter, QStackedLayout, QStackedWidget, QStatusBar, QTabWidget, QVBoxLayout, QWidget
 from qtpy.QtWidgets import QDockWidget, QMainWindow, QSplitter
-from qtpy.QtWidgets import QPlainTextEdit
+from qtpy.QtWidgets import QMenu, QMessageBox, QPlainTextEdit
 
 
 from qdageditor5.core.inspector_roles import InspectorRoles
@@ -315,123 +321,94 @@ class ExecutorClient:
         return await self.submit(lambda executor: executor.execute_subgraph(subgraph))
 
 
-class LogWidget(QPlainTextEdit):
-    message_received = Signal(str)
-    text_received = Signal(str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setReadOnly(True)
-        self.setMaximumBlockCount(2000)
-
-        self.message_received.connect(
-            self.append_message,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self.text_received.connect(
-            self._insert_text,
-            Qt.ConnectionType.QueuedConnection,
-        )
-
-    def write(self, text: str) -> int:
-        """Accept a text fragment, including from a worker thread."""
-        if text:
-            self.text_received.emit(text)
-        return len(text)
-
-    def flush(self) -> None:
-        """No local buffer; queued text appears when Qt processes events."""
-        pass
-
-    @Slot(str)
-    def append_message(self, message: str) -> None:
-        self._insert_text(message + "\n")
-
-    @Slot(str)
-    def _insert_text(self, text: str) -> None:
-        scrollbar = self.verticalScrollBar()
-        follow_output = scrollbar.value() == scrollbar.maximum()
-
-        cursor = QTextCursor(self.document())
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        cursor.insertText(text)
-
-        if follow_output:
-            scrollbar.setValue(scrollbar.maximum())
-
-    # Keep your existing contextMenuEvent method.
-
 ##########
 # MODELS #
 ##########
 from typing import TypedDict
 
-
-class _NodeShadow(TypedDict):
-    operator_handle: OperatorHandle
-    operator: OperatorSignature
-    inputs: dict[InletName, object|None]
+class _ComputedNodeState(TypedDict):
+    signature: OperatorSignature | None
     status: NodeStatus
 
 
-class _NodeAdditionalState(TypedDict):
-    operator: OperatorSignature
-    status: NodeStatus
+class EagerGraphModel(AbstractDAGModel):
+    """Adapt a plain config graph to Qt, keeping computed state separately.
 
-class ProxyGraphModel(AbstractDAGModel):
+    Make edits through this model so views receive notifications. The supplied
+    graph is shared by reference and does not need to support observation.
+    """
+
     def __init__(
         self,
-        parent: QObject | None = None,
+        config_graph: Graph[NodeId, _NodeConfig]|None = None,
+        parent: QObject | None = None
     ) -> None:
         super().__init__(parent=parent)
-        self._config_graph: Graph[NodeName, _NodeConfig] = Graph()
-        self._nodes_additional_state: dict[NodeName, _NodeAdditionalState] = {}
-        self._local_graph: Graph[NodeName, _NodeShadow] = Graph() # with OperatorHandles and Signatures
+        # consider creating a deep copy,
+        # or turn this model a ProxyModel with a setSource(self, graph: Graph[NodeId, _NodeConfig]) method.
+        # for latter the graphview will also need a revisit, especially the caching implementation
+        self._config_graph = config_graph if config_graph is not None else Graph[NodeId, _NodeConfig]()
+        self._computed_node_states: dict[NodeId, _ComputedNodeState] = {
+            node_id: _ComputedNodeState(signature=None, status=DirtyStatus())
+            for node_id in self._config_graph.nodes()
+        }
+
+    # Adapter
+    def _mapToSource(self, nodename: NodeName) -> NodeId:
+        return NodeId(str(nodename))
+
+    def _mapFromSource(self, node_id: NodeId) -> NodeName:
+        return node_id.id
+
+    def _map_link(self, link: Link[NodeId]) -> DirectionalLinkId:
+        return (
+            self._mapFromSource(link.source),
+            "out",
+            self._mapFromSource(link.target),
+            link.inlet,
+        )
+
+    def toPlainGraph(self) -> Graph[NodeId, _NodeConfig]:
+        # consider returning a deep copy to prevent external modifications from bypassing the model's notifications.
+        return self._config_graph
 
     # READ
     def nodes(self) -> Iterable[NodeName]:
-        for node in self._local_graph.nodes():
-            yield node
+        for node_id in self._config_graph.nodes():
+            yield self._mapFromSource(node_id)
 
-    def addNode(self, 
-            handle: OperatorHandle | None = None, 
-            operator: OperatorSignature | None = None
-        ) -> NodeName:
-        
+    def addNode(
+        self,
+        handle: OperatorHandle,
+        signature: OperatorSignature | None = None,
+    ) -> NodeName:
         node_id = NodeId(get_random_name())
-        self._beginAddNodes([node_id])
-        # self._local_graph.add_node(
-        #     node_id, 
-        #     operator_handle=handle,
-        #     operator = operator,
-        #     inputs={},
-        #     status=DirtyStatus()
-        # )
-        self._config_graph.add_node(node_id, _NodeConfig(
-            node_id,
-            inputs={}
-        ))
-        self._nodes_additional_state[node_id] = _NodeAdditionalState(
-            operator=operator,
+        while node_id in self._config_graph.nodes():
+            node_id = NodeId(get_random_name())
+        node = self._mapFromSource(node_id)
+        self._beginAddNodes([node])
+        self._config_graph.add_node(
+            node_id, _NodeConfig(__operator__=handle, kwargs={})
+        )
+        self._computed_node_states[node_id] = _ComputedNodeState(
+            signature=signature,
             status=DirtyStatus()
         )
         self._endAddNodes()
-        return node_id
+        return node
 
     def setNodeOperator(
         self,
         node: NodeName,
         operator: OperatorSignature | None,
     ) -> None:
-        if self._local_graph.attributes(node).get("operator") == operator:
+        state = self._computed_node_states[self._mapToSource(node)]
+        if state["signature"] == operator:
             return
 
         self._beginResetInlets(node)
-        self._local_graph.update_attributes(
-            node,
-            operator=operator,
-            status=DirtyStatus(),
-        )
+        state["signature"] = operator
+        state["status"] = DirtyStatus()
         self._endResetInlets()
         self.nodesDataChanged.emit([node],[0, 1], [])
 
@@ -440,13 +417,8 @@ class ProxyGraphModel(AbstractDAGModel):
         signatures: Mapping[OperatorHandle, OperatorSignature],
     ) -> None:
         for node in self.nodes():
-            handle = self._local_graph.attributes(node).get("operator_handle")
-            operator = (
-                signatures.get(handle)
-                if isinstance(handle, OperatorHandle)
-                else None
-            )
-            self.setNodeOperator(node, operator)
+            handle = self._config_graph.node(self._mapToSource(node))["__operator__"]
+            self.setNodeOperator(node, signatures.get(handle))
 
     def nodeHeaderData(self, node_name: NodeName, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
         match role:
@@ -458,32 +430,32 @@ class ProxyGraphModel(AbstractDAGModel):
         return 2 # Two columns: operator and status
 
     def nodeData(self, node_name: NodeName, column:int, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
-        node_data: _NodeShadow = self._local_graph.attributes(node_name)
+        node_id = self._mapToSource(node_name)
+        config = self._config_graph.node(node_id)
+        state = self._computed_node_states[node_id]
         match column:
             case 0:
                 match role:
                     case Qt.ItemDataRole.DisplayRole:
-                        operator_handle = node_data.get('operator')
-                        return operator_handle.name if operator_handle is not None else '-no op-'
+                        return config["__operator__"].name
                     
             case 1:
                 match role:
                     case Qt.ItemDataRole.DisplayRole:
-                        match node_data.get('status'):
+                        match state["status"]:
                             case FailedStatus() as failed:
                                 return f"💥{type(failed.reason).__name__}: {failed.reason}"
                             case RunningStatus():
                                 return "🧠 running..."
                             case SucceededStatus() as success:
                                 return f"✨ {success.value!r}"
-                                return f"✨" + (f" {success.duration_seconds}s" if success.duration_seconds is not None else "")
                             case DirtyStatus():
                                 return "🕸️"
                             case _:
                                 return None
                             
                     case Qt.ItemDataRole.ForegroundRole:
-                        match node_data.get('status'):
+                        match state["status"]:
                             case FailedStatus():
                                 return Qt.GlobalColor.red
                             case RunningStatus():
@@ -498,11 +470,11 @@ class ProxyGraphModel(AbstractDAGModel):
         return None
 
     def inlets(self, node: NodeName) -> Iterable[InletName]:
-        node_data: _NodeShadow = self._local_graph.attributes(node)
-        signature:OperatorSignature | None = node_data.get('operator')
+        node_id = self._mapToSource(node)
+        signature = self._computed_node_states[node_id]["signature"]
         parameters = signature.inlets if signature is not None else {}
-        inputs = node_data.get("inputs", {})
-        linked_inlets = [link.inlet for link in self._local_graph.in_links(node)]
+        inputs = self._config_graph.node(node_id)["kwargs"]
+        linked_inlets = [link.inlet for link in self._config_graph.in_links(node_id)]
         yield from dict.fromkeys((*parameters, *inputs, *linked_inlets))
 
     def inletHeaderData(self, node: NodeName, inlet: InletName, role:int=Qt.ItemDataRole.DisplayRole) -> Any:
@@ -513,10 +485,10 @@ class ProxyGraphModel(AbstractDAGModel):
                 return None
 
     def inletData(self, node: NodeName, inlet: InletName, role:int=Qt.ItemDataRole.DisplayRole) -> Any:
-        node_data: _NodeShadow = self._local_graph.attributes(node)
-        signature: OperatorSignature | None = node_data.get('operator')
+        node_id = self._mapToSource(node)
+        signature = self._computed_node_states[node_id]["signature"]
         inlet_signature = signature.inlets.get(inlet) if signature is not None else None
-        inputs = node_data.get('inputs', dict())
+        inputs = self._config_graph.node(node_id)["kwargs"]
         match role:
             case Qt.ItemDataRole.DisplayRole:
                 if inlet in inputs:
@@ -558,40 +530,80 @@ class ProxyGraphModel(AbstractDAGModel):
         return None
 
     def inLinks(self, target_node: NodeName, inlet: InletName) -> Iterable[DirectionalLinkId]:
-        for src, dst, key in self._local_graph.in_links(target_node):
-            if key == inlet:
-                yield (src, 'out', dst, key)
+        for link in self._config_graph.in_links(self._mapToSource(target_node)):
+            if link.inlet == inlet:
+                yield self._map_link(link)
 
     def outLinks(self, source_node: NodeName, outlet: OutletName) -> Iterable[DirectionalLinkId]:
-        for src, dst, key in self._local_graph.out_links(source_node):
-            if outlet == 'out':
-                yield (src, 'out', dst, key)
+        if outlet != "out":
+            return
+        for link in self._config_graph.out_links(self._mapToSource(source_node)):
+            yield self._map_link(link)
 
     def links(self) -> Iterable[DirectionalLinkId]:
-        for src, dst, key in self._local_graph.links():
-            yield (src, 'out', dst, key)
+        for link in self._config_graph.links():
+            yield self._map_link(link)
 
     # update
     def removeNodes(self, nodes: Iterable[NodeName]) -> bool:
+        nodes = tuple(dict.fromkeys(nodes))
+        if not nodes:
+            return True
+        node_ids = tuple(self._mapToSource(node) for node in nodes)
+        existing_nodes = set(self._config_graph.nodes())
+        for node_id in node_ids:
+            if node_id not in existing_nodes:
+                raise KeyError(node_id)
+
+        removed_nodes = set(nodes)
+        self.removeLinks(
+            link for link in self.links()
+            if link[0] in removed_nodes or link[2] in removed_nodes
+        )
         self._beginRemoveNodes(nodes)
-        for node in nodes:
-            self._local_graph.remove_node(node)
+        for node_id in node_ids:
+            self._config_graph.remove_node(node_id)
+            del self._computed_node_states[node_id]
         self._endRemoveNodes()
         return True
 
-    def addLinks(self, links:Iterable[DirectionalLinkId]) -> bool:
+    def addLinks(self, links: Iterable[DirectionalLinkId]) -> bool:
+        links = tuple(links)
+        if not links:
+            return True
+
+        # Validate occupied inlets before beginning a Qt notification batch.
+        occupied = {(link.target, link.inlet) for link in self._config_graph.links()}
+        source_links: list[Link[NodeId]] = []
+        for src, outlet, dst, inlet in links:
+            if not isinstance(inlet, str):
+                raise TypeError("Config graph inlet names must be strings")
+            source_link = Link(self._mapToSource(src), self._mapToSource(dst), inlet)
+            if (source_link.target, inlet) in occupied:
+                raise ValueError(f"Inlet already connected: {dst!r}.{inlet!r}")
+            occupied.add((source_link.target, inlet))
+            source_links.append(source_link)
+
         self._beginAddLinks(links)
-        for src, out_, dst, in_ in links:
-            self._local_graph.add_link(src, dst, in_)
+        for link in source_links:
+            self._config_graph.add_link(*link)
         self._endAddLinks()
         return True
 
-    def removeLinks(self, links) -> bool:
+    def removeLinks(self, links: Iterable[DirectionalLinkId]) -> bool:
+        links = tuple(dict.fromkeys(links))
+        if not links:
+            return True
+        previous_inlets = {dst: tuple(self.inlets(dst)) for _, _, dst, _ in links}
         self._beginRemoveLinks(links)
-        for link in links:
-            src, outlet, dst, inlet = link
-            self._local_graph.remove_link(src, dst, inlet)
+        for src, outlet, dst, inlet in links:
+            self._config_graph.remove_link(
+                self._mapToSource(src), self._mapToSource(dst), cast(str, inlet)
+            )
         self._endRemoveLinks()
+        for node, inlets in previous_inlets.items():
+            if tuple(self.inlets(node)) != inlets:
+                self.inletsReset.emit(node)
         return True
 
     def setInletData(
@@ -601,22 +613,26 @@ class ProxyGraphModel(AbstractDAGModel):
         value: Any,
         role: int,
     ) -> bool:
-        if role != Qt.ItemDataRole.EditRole:
+        if role != Qt.ItemDataRole.EditRole or not isinstance(inlet, str):
             return False
 
-        data = cast(_NodeShadow, self._local_graph.attributes(node))
-        inputs = dict(data["inputs"])
+        node_id = self._mapToSource(node)
+        config = self._config_graph.node(node_id)
+        inputs = dict(config["kwargs"])
+        previous_inlets = tuple(self.inlets(node))
 
         if value is self.EMPTY:
             inputs.pop(inlet, None)
         else:
             inputs[inlet] = value
 
-        self._local_graph.update_attributes(
-            node,
-            inputs=inputs,
-            status=DirtyStatus(),
+        self._config_graph.set_node(
+            node_id,
+            _NodeConfig(__operator__=config["__operator__"], kwargs=inputs),
         )
+        self._computed_node_states[node_id]["status"] = DirtyStatus()
+        if tuple(self.inlets(node)) != previous_inlets:
+            self.inletsReset.emit(node)
         self.inletDataChanged.emit(node, (inlet,), [])
         self.nodesDataChanged.emit([node],[1], [])
         return True
@@ -625,55 +641,374 @@ class ProxyGraphModel(AbstractDAGModel):
         return False
 
     def updateNodeStatus(self, node: NodeName, status: NodeStatus) -> bool:
-        self._local_graph.set_attribute(node, 'status', status)
+        state = self._computed_node_states.get(self._mapToSource(node))
+        if state is None:
+            return False
+        state["status"] = status
         self.nodesDataChanged.emit([node], [1], [])
         return True
 
-    def closeEvent(self, event):
-        self._unsubscribe()
-        super().closeEvent(event)
 
-    def toGraph(self) -> Graph[NodeId, _NodeConfig]:
-        compute_graph = Graph[NodeId, _NodeConfig]()
+@dataclass
+class EngineConfig:
+    script: str
+    graph: Graph[NodeId, _NodeConfig]
 
-        for node in self._local_graph.nodes():
-            data = cast(_NodeShadow, self._local_graph.attributes(node))
-            compute_graph.add_node(
-                node,
-                __operator__=data["operator_handle"],
-                kwargs=dict(data["inputs"]),
+    def asdict(self) -> dict[str, Any]:
+        return {
+            'script': self.script,
+            'graph': serialize_graph(self.graph),
+        }
+
+    @staticmethod
+    def from_dict(data: dict[str, Any]) -> "EngineConfig":
+        if not isinstance(data, dict) or not isinstance(data.get("script"), str):
+            raise ValueError("Engine configuration must contain a script string")
+        return EngineConfig(
+            script=data['script'],
+            graph=deserialize_graph(data['graph']),
+        )
+
+from pathlib import Path
+from typing import Self
+
+
+class FileChangedError(RuntimeError):
+    """The destination differs from the last opened or saved version."""
+
+
+@dataclass(frozen=True)
+class FileStamp:
+    st_mtime_ns: int
+    st_size: int
+
+    @classmethod
+    def from_stat(cls, stat: os.stat_result) -> Self:
+        return cls(stat.st_mtime_ns, stat.st_size)
+
+
+def write_bytes_atomic(path: Path, contents: bytes) -> FileStamp:
+    """Replace a file only after its complete contents have been written."""
+    temporary_path: Path | None = None
+    try:
+        with NamedTemporaryFile(
+            mode="wb", dir=path.parent, prefix=f".{path.name}.",
+            suffix=".tmp", delete=False,
+        ) as stream:
+            temporary_path = Path(stream.name)
+            stream.write(contents)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stamp = FileStamp.from_stat(os.fstat(stream.fileno()))
+        temporary_path.replace(path)
+        return stamp
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+class DocumentModel(QObject):
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._path: Path | None = None
+        self._file_stamp: FileStamp | None = None
+
+    @property
+    def path(self) -> Path | None:
+        return self._path
+
+    @property
+    def file_stamp(self) -> FileStamp | None:
+        return self._file_stamp
+
+    def restore_file_binding(self, path: Path | None, stamp: FileStamp | None) -> None:
+        """Restore the remembered baseline without reading today's file."""
+        self._path = path.resolve() if path is not None else None
+        self._file_stamp = stamp if path is not None else None
+
+    @classmethod
+    def open(cls, path: str | Path) -> Self:
+        path = Path(path).resolve()
+        with path.open("rb") as stream:
+            contents = stream.read()
+            stamp = FileStamp.from_stat(os.fstat(stream.fileno()))
+        document = cls.deserialize(contents)
+        document.restore_file_binding(path, stamp)
+        return document
+
+    def save(self, *, force: bool = False) -> None:
+        if self._path is None:
+            raise ValueError("Document has no path; use save_as() first.")
+
+        self.save_as(self._path, force=force)
+
+    def save_as(self, path: str | Path, *, force: bool = False) -> None:
+        """Write the document, requiring force if the file's stamp has changed.
+
+        Compare stamps before writing. This does not lock the file
+        against concurrent writers. Update the path and baseline only on success.
+        """
+        path = Path(path).resolve()
+        contents = self.serialize()
+        if not force:
+            try:
+                current_stamp = FileStamp.from_stat(path.stat())
+            except FileNotFoundError:
+                current_stamp = None
+            expected_stamp = self._file_stamp if path == self._path else None
+            if current_stamp != expected_stamp:
+                raise FileChangedError(
+                    f"The file '{path}' has changed externally."
+                )
+        written_stamp = write_bytes_atomic(path, contents)
+        self.restore_file_binding(path, written_stamp)
+
+    def serialize(self) -> bytes:
+        """Encode this document's content."""
+        raise NotImplementedError
+
+    @classmethod
+    def deserialize(cls, contents: bytes) -> Self:
+        """Decode content and construct a new document."""
+        raise NotImplementedError
+
+
+class DocumentSession[DocumentT: DocumentModel]:
+    """Store a JSON document and its file binding between app launches."""
+
+    def __init__(self, document_type: type[DocumentT], path: str | Path) -> None:
+        self._document_type = document_type
+        self._path = Path(path)
+
+    def save(self, document: DocumentT) -> None:
+        stamp = document.file_stamp
+        session = {
+            "session_version": 1,
+            "document": json.loads(document.serialize()),
+            "file_path": str(document.path) if document.path is not None else None,
+            "file_stamp": {
+                "mtime_ns": stamp.st_mtime_ns,
+                "size": stamp.st_size,
+            } if stamp is not None else None,
+        }
+        contents = json.dumps(session, indent=2, ensure_ascii=False).encode("utf-8")
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomic(self._path, contents)
+
+    def restore(self) -> DocumentT | None:
+        """Return the saved document, or None if no session file exists."""
+        try:
+            contents = self._path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+        session = json.loads(contents)
+        if (
+            not isinstance(session, dict)
+            or type(session.get("session_version")) is not int
+            or session["session_version"] != 1
+        ):
+            raise ValueError("Unsupported session format.")
+        file_path = session.get("file_path")
+        if file_path is not None and (not isinstance(file_path, str) or not file_path):
+            raise ValueError("Invalid session document path.")
+        path = Path(file_path).resolve() if file_path is not None else None
+
+        stamp_data = session.get("file_stamp")
+        stamp = None
+        if stamp_data is not None:
+            if (
+                path is None or not isinstance(stamp_data, dict)
+                or type(stamp_data.get("mtime_ns")) is not int
+                or type(stamp_data.get("size")) is not int
+                or stamp_data["size"] < 0
+            ):
+                raise ValueError("Invalid session file stamp.")
+            stamp = FileStamp(stamp_data["mtime_ns"], stamp_data["size"])
+
+        document = self._document_type.deserialize(
+            json.dumps(session["document"]).encode("utf-8"),
+        )
+        document.restore_file_binding(path, stamp)
+        return document
+
+
+class DocumentActions(QObject):
+    """File actions for a document, with dialogs parented to the host widget.
+
+    The host handles documentOpened to display the new document and retire the
+    previous one. Binding a document here does not close or take ownership of it.
+    Optional application settings persist the five most recently opened/saved files.
+    """
+
+    documentOpened = Signal(object)  # DocumentModel
+    documentSaved = Signal(object)  # DocumentModel
+    errorOccurred = Signal(str)
+
+    def __init__(
+        self,
+        document_type: type[DocumentModel],
+        parent: QWidget | None = None,
+        *,
+        file_filter: str = "All Files (*)",
+        settings: QSettings | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._document_type = document_type
+        self._dialog_parent = parent
+        self._file_filter = file_filter
+        self._settings = settings
+        self._recent_files: list[str] = (
+            settings.value("recentFiles", [], type=list)[:5]
+            if settings is not None else []
+        )
+        self._document: DocumentModel | None = None
+
+        self.open_action = QAction("Open...", self)
+        self.open_recent_menu = QMenu("Open Recent", parent)
+        self.open_recent_menu.aboutToShow.connect(self._populate_recent_files_menu)
+        self._populate_recent_files_menu()
+        self.save_action = QAction("Save", self)
+        self.save_as_action = QAction("Save As...", self)
+        self.open_action.triggered.connect(self.open)
+        self.save_action.triggered.connect(self.save)
+        self.save_as_action.triggered.connect(self.save_as)
+        self.setDocument(None)
+
+    def document(self) -> DocumentModel | None:
+        return self._document
+
+    def setDocument(self, document: DocumentModel | None) -> None:
+        if document is not None and not isinstance(document, self._document_type):
+            raise TypeError(f"Expected {self._document_type.__name__} or None")
+        self._document = document
+        self.save_action.setEnabled(document is not None)
+        self.save_as_action.setEnabled(document is not None)
+
+    @Slot()
+    def open(self) -> bool:
+        filename, _ = QFileDialog.getOpenFileName(
+            self._dialog_parent, "Open", "", self._file_filter,
+        )
+        if not filename:
+            return False
+        return self.open_file(filename)
+
+    def open_file(self, path: str | Path) -> bool:
+        """Open a chosen path through the same flow as the file dialog."""
+        try:
+            document = self._document_type.open(path)
+        except Exception as exc:
+            self.errorOccurred.emit(f"Could not open file: {exc}")
+            return False
+        self.setDocument(document)
+        self._remember_file(document.path)
+        self.documentOpened.emit(document)
+        return True
+
+    def _remember_file(self, path: Path | None) -> None:
+        if path is None:
+            return
+        filename = str(path.resolve())
+        path_key = os.path.normcase(filename)
+        previous = [
+            existing for existing in self._recent_files
+            if os.path.normcase(existing) != path_key
+        ]
+        self._recent_files = [filename, *previous][:5]
+        self.open_recent_menu.setEnabled(True)
+        if self._settings is not None:
+            self._settings.setValue("recentFiles", self._recent_files)
+            self._settings.sync()
+
+    def _populate_recent_files_menu(self) -> None:
+        self.open_recent_menu.clear()
+        self.open_recent_menu.setEnabled(bool(self._recent_files))
+        for filename in self._recent_files:
+            action = self.open_recent_menu.addAction(filename)
+            action.triggered.connect(
+                lambda checked=False, path=filename: self.open_file(path)
             )
 
-        for link in self._local_graph.links():
-            compute_graph.add_link(
-                link.source, link.target, link.inlet
-            )
+    @Slot()
+    def save(self) -> bool:
+        document = self._document
+        if document is None:
+            return False
+        if document.path is None:
+            return self.save_as()
+        try:
+            try:
+                document.save()
+            except FileChangedError as exc:
+                answer = QMessageBox.question(
+                    self._dialog_parent,
+                    "File changed externally",
+                    f"{exc}\n\nOverwrite it with this document?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes or self._document is not document:
+                    return False
+                document.save(force=True)
+        except Exception as exc:
+            self.errorOccurred.emit(f"Could not save file: {exc}")
+            return False
+        self._remember_file(document.path)
+        self.documentSaved.emit(document)
+        return True
 
-        return compute_graph
+    @Slot()
+    def save_as(self) -> bool:
+        document = self._document
+        if document is None:
+            return False
+        filename, _ = QFileDialog.getSaveFileName(
+            self._dialog_parent, "Save As",
+            str(document.path) if document.path is not None else "",
+            self._file_filter,
+        )
+        # A modal dialog can process events that switch the active document.
+        if not filename or self._document is not document:
+            return False
+        try:
+            # The save dialog confirms replacement of an existing destination.
+            document.save_as(filename, force=True)
+        except Exception as exc:
+            self.errorOccurred.emit(f"Could not save file: {exc}")
+            return False
+        self._remember_file(document.path)
+        self.documentSaved.emit(document)
+        return True
 
 
-
-class EngineModel(QObject):
+class EngineDocument(DocumentModel):
     scriptStatusChanged = Signal(str, bool)
     graphStatusChanged = Signal(str, bool)
 
-    def __init__(self, parent: QObject|None = None):
+    def __init__(self,
+        script: str,
+        graph: Graph[NodeId, _NodeConfig],
+        parent: QObject|None = None
+    ) -> None:
         super().__init__(parent=parent)
+        self._closed = False
         self._executing = False
         self._operator_signatures: dict[
             OperatorHandle, OperatorSignature
         ] = {}
 
+        # async client worker setup
         self._tasks: Queue[tuple[Future, Callable[[Executor], Any]]] = Queue()
         self.worker = ExecutorWorker(self._tasks)
         self.client = ExecutorClient(self._tasks)
 
         # models
-        self.script = QTextDocument()
+        self.script = QTextDocument(script, self)
         self.operators = QStringListModel(self)
 
         self.worker.start()
-        self.graph = ProxyGraphModel()
+        self.graph = EagerGraphModel(graph, parent=self)
 
         # Graph Execution Scheduler
         class Scheduler(QObject):
@@ -704,6 +1039,9 @@ class EngineModel(QObject):
             signal.connect(self.request_graph_execution)
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         self._execution_timer.stop()
         self._script_pending = False
         self._graph_pending = False
@@ -736,7 +1074,7 @@ class EngineModel(QObject):
 
     @asyncSlot()
     async def execute_script(self) -> None:
-        if self._executing:
+        if self._closed or self._executing:
             return
 
         self._executing = True
@@ -747,7 +1085,7 @@ class EngineModel(QObject):
                 self.script.toPlainText()
             )
         except Exception as exc:
-            if self._script_pending:
+            if self._closed or self._script_pending:
                 return
 
             self._script_valid = False
@@ -760,7 +1098,7 @@ class EngineModel(QObject):
             # update graphmodel
             self.graph.refreshOperatorSignatures({})
         else:
-            if self._script_pending:
+            if self._closed or self._script_pending:
                 return
 
             self._script_valid = True
@@ -781,21 +1119,22 @@ class EngineModel(QObject):
 
     @asyncSlot()
     async def execute_graph(self) -> None:
-        if self._executing:
+        if self._closed or self._executing:
             return
 
         self._executing = True
         self.graphStatusChanged.emit("Executing graph...", False)
 
         try:
-            compute_graph:Graph[NodeId, _NodeConfig] = self.graph.toGraph()
+            compute_graph = self.graph.toPlainGraph()
             statuses = await self.client.execute_graph(compute_graph)
 
             # Edits made during execution belong to the next snapshot.
-            if self._script_pending or self._graph_pending:
+            if self._closed or self._script_pending or self._graph_pending:
                 return
 
-            for node, status in statuses.items():
+            for node_id, status in statuses.items():
+                node = self.graph._mapFromSource(node_id)
                 if node in self.graph.nodes():
                     self.graph.updateNodeStatus(node, status)
 
@@ -818,7 +1157,7 @@ class EngineModel(QObject):
                 )
 
         except Exception as exc:
-            if self._script_pending or self._graph_pending:
+            if self._closed or self._script_pending or self._graph_pending:
                 return
 
             self.graphStatusChanged.emit(
@@ -828,17 +1167,21 @@ class EngineModel(QObject):
             self._executing = False
 
     def request_script_execution(self, *_args: object) -> None:
+        if self._closed:
+            return
         self._script_pending = True
         self._graph_pending = True
         self._execution_timer.start()
 
     def request_graph_execution(self, *_args: object) -> None:
+        if self._closed:
+            return
         self._graph_pending = True
         self._execution_timer.start()
 
     @asyncSlot()
     async def _drain_execution(self) -> None:
-        if self._draining:
+        if self._closed or self._draining:
             return
 
         self._draining = True
@@ -858,6 +1201,14 @@ class EngineModel(QObject):
         finally:
             self._draining = False
 
+    @classmethod
+    def deserialize(cls, contents: bytes) -> Self:
+        config = EngineConfig.from_dict(json.loads(contents.decode("utf-8")))
+        return cls(script=config.script, graph=config.graph)
+
+    def serialize(self) -> bytes:
+        config = EngineConfig(self.script.toPlainText(), self.graph.toPlainGraph())
+        return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
 
 
 from qdageditor5.views.node_inspector_view import NodeInspectorView
@@ -878,67 +1229,101 @@ from qtpy.QtCore import (
     Slot
 )
 
+
+def serialize_graph(graph: Graph[NodeId, _NodeConfig]) -> dict[str, Any]:
+    serialized: dict[str, Any] = {
+        "nodes": {},
+        "links": []
+    }
+    for node_id in graph.nodes():
+        config = graph.node(node_id)
+        serialized["nodes"][node_id.id] = {
+            "__operator__": config["__operator__"].name,
+            "kwargs": dict(config["kwargs"])
+        }
+    for link in graph.links():
+        serialized["links"].append({
+            "source": link.source.id,
+            "target": link.target.id,
+            "inlet": link.inlet
+        })
+    return serialized
+
+
+def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
+    if not isinstance(serialized, dict):
+        raise ValueError("Graph must contain nodes and links")
+    nodes, links = serialized["nodes"], serialized["links"]
+    if not isinstance(nodes, dict) or not isinstance(links, list):
+        raise ValueError("Graph nodes must be an object and links must be a list")
+    graph = Graph[NodeId, _NodeConfig]()
+    for node_id, config in nodes.items():
+        if (
+            not isinstance(node_id, str)
+            or not isinstance(config, dict)
+            or not isinstance(config.get("__operator__"), str)
+            or not isinstance(config.get("kwargs"), dict)
+        ):
+            raise ValueError("Each node needs a string ID, operator name, and kwargs object")
+        graph.add_node(NodeId(node_id), _NodeConfig(
+            __operator__=OperatorHandle(config["__operator__"]),
+            kwargs=dict(config["kwargs"])
+        ))
+    for link in links:
+        if not isinstance(link, dict) or not all(
+            isinstance(link.get(key), str) for key in ("source", "target", "inlet")
+        ):
+            raise ValueError("Each link needs source, target, and inlet strings")
+        graph.add_link(
+            NodeId(link["source"]), NodeId(link["target"]), link["inlet"]
+        )
+    return graph
+
 import PySide6QtAds as ads
 class Window(QWidget):
-    def __init__(self):
+    def __init__(
+        self, *, session: DocumentSession[EngineDocument] | None = None,
+        settings: QSettings | None = None,
+    ) -> None:
         super().__init__()
-        dedent("""\
-def the_name():
-    return "Mása"
 
-def the_greeting():
-    return "Hey!"
-
-def hello_world(name:str, greeting:str="Hello"):
-    return f"{greeting}, {name}!"
-        """)
-        # model
-        self._engine_model = EngineModel()
-        self.graphselection = GraphSelectionModel(self._engine_model.graph)
-
-        self._engine_model.scriptStatusChanged.connect(
-            self._show_status
+        self._session = session
+        self._engine_model: EngineDocument | None = None
+        self._model_connections: list[tuple[SignalInstance, Callable]] = []
+        self.graphselection: GraphSelectionModel | None = None
+        self._empty_script = QTextDocument(self)
+        self.document_actions = DocumentActions(
+            document_type=EngineDocument,
+            parent=self,
+            file_filter="JSON Files (*.cook.json)",
+            settings=settings,
         )
-        self._engine_model.graphStatusChanged.connect(
-            self._show_status
+        self.document_actions.documentOpened.connect(self._open_document)
+        self.document_actions.documentSaved.connect(self._document_saved)
+        self.document_actions.errorOccurred.connect(
+            lambda message: self._show_status(message, True)
         )
 
         # main menubar
-        self.menubar = QMenuBar()
-
-        self.edit_menu = self.menubar.addMenu("Edit")
-        execute_script_action = self.edit_menu.addAction("execute script")
-        execute_script_action.triggered.connect(self._engine_model.request_script_execution)
-
-        execute_graph_action = self.edit_menu.addAction("execute graph")
-        execute_graph_action.triggered.connect(self._engine_model.request_graph_execution)
+        self._menubar: QMenuBar | None = None
+        self._menubar = self.menuBar()
         
         # views
         self.script_edit = ScriptEditAdvanced()
-        self.script_edit.setDocument(self._engine_model.script)
+        self.script_edit.setDocument(self._empty_script)
 
         self.operators_view = QListView()
-        self.operators_view.setModel(self._engine_model.operators)
 
         self.graph_edit = DirectionalGraphView5()
         self.graph_edit.setFrameShape(QFrame.Shape.NoFrame)
-        self.graph_edit.setModel(self._engine_model.graph)
-        self.graph_edit.setSelectionModel(self.graphselection)
-        self.graph_edit.requestNode.connect(lambda pos, source, editor=self.graph_edit: 
-            self.open_new_node_dialog(pos, source, editor))
-        
-        self.graph_edit.requestLink.connect(lambda src, outlet, dst, inlet: 
-            self._engine_model.graph.addLinks([(src, outlet, dst, inlet)]))
+        self.graph_edit.requestNode.connect(self.open_new_node_dialog)
+        self.graph_edit.requestLink.connect(self._add_link)
 
         self.inspector = NodeInspectorView()
         self.inspector.setFrameShape(QFrame.Shape.NoFrame)
-        self.inspector.setModel(self._engine_model.graph)
-        self.inspector.setSelectionModel(self.graphselection)
 
         self.output_viewer = NodeDataViewer()
         self.output_viewer.setDisplayColumn(1)
-        self.output_viewer.setModel(self._engine_model.graph)
-        self.output_viewer.setSelectionModel(self.graphselection)
 
         self.statusbar = QStatusBar()
 
@@ -947,9 +1332,100 @@ def hello_world(name:str, greeting:str="Hello"):
 
         self.resize(1300, 700)
         self.__simple_layout()
+        self._update_model_enabled()
 
-    def menuBar(self):
-        return self.menubar
+    def model(self) -> EngineDocument | None:
+        return self._engine_model
+
+    def setModel(self, model: EngineDocument | None) -> None:
+        """Rebind the window without closing the previously attached model."""
+        if model is self._engine_model:
+            return
+
+        for signal, slot in self._model_connections:
+            signal.disconnect(slot)
+        self._model_connections.clear()
+
+        previous_selection = self.graphselection
+        self._setSelectionModel(None)
+        if previous_selection is not None:
+            previous_selection.deleteLater()
+
+        self._engine_model = model
+        self.document_actions.setDocument(model)
+        self.statusbar.clearMessage()
+        self.statusbar.setStyleSheet("")
+
+        self.script_edit.setDocument(model.script if model is not None else self._empty_script)
+        self.operators_view.setModel(model.operators if model is not None else None)
+        graph = model.graph if model is not None else None
+        self.graph_edit.setModel(graph)
+        self.inspector.setModel(graph)
+        self.output_viewer.setModel(graph)
+
+        if model is not None:
+            # Replace the views' automatic selections with one shared selection.
+            default_selections = (
+                self.inspector.selectionModel(), self.output_viewer.selectionModel(),
+            )
+            self._setSelectionModel(GraphSelectionModel(model.graph, parent=self))
+            for selection in default_selections:
+                if selection is not None:
+                    selection.deleteLater()
+
+            self._model_connections = [
+                (self._execute_script_action.triggered, model.request_script_execution),
+                (self._execute_graph_action.triggered, model.request_graph_execution),
+                (model.scriptStatusChanged, self._show_status),
+                (model.graphStatusChanged, self._show_status),
+            ]
+            for signal, slot in self._model_connections:
+                signal.connect(slot)
+        self._update_model_enabled()
+
+    def _setSelectionModel(self, selection_model: GraphSelectionModel | None) -> None:
+        self.graphselection = selection_model
+        self.graph_edit.setSelectionModel(self.graphselection)
+        self.inspector.setSelectionModel(self.graphselection)
+        self.output_viewer.setSelectionModel(self.graphselection)
+
+    def _update_model_enabled(self) -> None:
+        enabled = self._engine_model is not None
+        for action in (
+            self._execute_script_action, self._execute_graph_action,
+        ):
+            action.setEnabled(enabled)
+        for widget in (
+            self.script_edit, self.operators_view, self.graph_edit,
+            self.inspector, self.output_viewer,
+        ):
+            widget.setEnabled(enabled)
+
+    def menuBar(self) -> QMenuBar:
+        if self._menubar is None:
+            self._menubar = QMenuBar(self)
+            file_menu = self._menubar.addMenu("File")
+            file_menu.addAction(self.document_actions.open_action)
+            file_menu.addMenu(self.document_actions.open_recent_menu)
+            file_menu.addAction(self.document_actions.save_action)
+            file_menu.addAction(self.document_actions.save_as_action)
+
+            self.edit_menu = self._menubar.addMenu("Edit")
+            self._execute_script_action = self.edit_menu.addAction("execute script")
+            self._execute_graph_action = self.edit_menu.addAction("execute graph")
+        return self._menubar
+
+    @Slot(object)
+    def _open_document(self, document: EngineDocument) -> None:
+        previous = self._engine_model
+        self.setModel(document)
+        if previous is not None:
+            previous.close()
+        document.request_script_execution()
+
+    @Slot(object)
+    def _document_saved(self, document: DocumentModel) -> None:
+        self._show_status(f"Saved {document.path}", False)
 
     def statusBar(self):
         return self.statusbar
@@ -968,7 +1444,7 @@ def hello_world(name:str, greeting:str="Hello"):
             return dock
         
         self.dock_manager = ads.CDockManager(self)
-        self.view_menu = self.menubar.addMenu("View")
+        self.view_menu = self._menubar.addMenu("View")
 
         self.graph_dock = _create_dock(
             "Graph", "graph", self.graph_edit,
@@ -1055,21 +1531,33 @@ def hello_world(name:str, greeting:str="Hello"):
         splitter.addWidget(right_area)
         splitter.setSizes([self.width() // 2, self.width() // 2])
         main_layout = QVBoxLayout()
-        main_layout.setMenuBar(self.menubar)
+        main_layout.setMenuBar(self.menuBar())
         main_layout.addWidget(splitter)
         main_layout.addWidget(self.log_view)
         self.setLayout(main_layout)
         # self.setCentralWidget(main_layout)
 
-    def open_new_node_dialog(self, scene_pos, source, editor):
-        dialog = SelectionDialog(self._engine_model.operators, self)
+    def _add_link(
+        self, source: NodeName, outlet: OutletName, target: NodeName, inlet: InletName,
+    ) -> None:
+        if self._engine_model is not None:
+            self._engine_model.graph.addLinks([(source, outlet, target, inlet)])
+
+    def open_new_node_dialog(self, scene_pos: QPointF, source: object) -> None:
+        model = self._engine_model
+        if model is None:
+            return
+        dialog = SelectionDialog(model.operators, self)
         try:
-            if dialog.exec() == SelectionDialog.DialogCode.Accepted:
+            if (
+                dialog.exec() == SelectionDialog.DialogCode.Accepted
+                and self._engine_model is model
+            ):
                 selected_index = dialog.selected_index()
                 operator_name = selected_index.data(Qt.ItemDataRole.EditRole)
                 operator_handle = OperatorHandle(operator_name)
-                new_node = self._engine_model.create_node(operator_handle)
-                editor.setNodePosition(new_node, scene_pos)
+                new_node = model.create_node(operator_handle)
+                self.graph_edit.setNodePosition(new_node, scene_pos)
         finally:
             dialog.deleteLater()
 
@@ -1081,9 +1569,24 @@ def hello_world(name:str, greeting:str="Hello"):
         )
         status_bar.showMessage(message)
 
-    def closeEvent(self, event):
-        self._engine_model.close()
-        self._engine_model.close()
+    def closeEvent(self, event: QCloseEvent) -> None:
+        model = self._engine_model
+        try:
+            if self._session is not None and model is not None:
+                self._session.save(model)
+        except Exception as error:
+            answer = QMessageBox.question(
+                self, "Session could not be saved",
+                f"{error}\n\nClose without saving the session?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        self.setModel(None)
+        if model is not None:
+            model.close()
         self.log_view.setLogger(None)
         event.accept()
 
@@ -1096,15 +1599,45 @@ if __name__ == "__main__":
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
 
-    editor = Window()
+    settings = QSettings(
+        QSettings.Format.IniFormat, QSettings.Scope.UserScope, "BABLab", "GraphCook",
+    )
+    session_path = Path(settings.fileName()).with_name("async_eager_qdageditor2.session.json")
+    session = DocumentSession(EngineDocument, session_path)
+    editor = Window(session=session, settings=settings)
+    model = None
+    try:
+        model = session.restore()
+    except Exception as error:
+        print(f"Failed to restore session: {error}", file=sys.stderr)
+
+    if model is None:
+        model = EngineDocument(
+            dedent("""\
+                def the_name():
+                    return "Mása"
+
+                def the_greeting():
+                    return "Hey!"
+
+                def hello_world(name:str, greeting:str="Hello"):
+                    return f"{greeting}, {name}!"
+            """),
+            Graph[NodeId, _NodeConfig](),
+        )
+
+    editor.setModel(model)
+    model.request_script_execution()
 
     editor.show()
+    editor.graph_edit.centerNodes()
     # loop.call_soon(editor.submit_execute_script)
     with loop:
         try:
             loop.run_forever()
         finally:
-            pass
+            editor.close()
+            model.close()
 
 
 

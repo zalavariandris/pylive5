@@ -31,7 +31,7 @@ def test_executor_starts_once_and_works_without_engine() -> None:
     script = ObservableValue('def source(value: int = 3): return value')
     graph = ObservableGraph[NodeId]()
     node = NodeId("source")
-    graph.add_node(node, __operator__=OperatorHandle("source"))
+    graph.add_node(node, {OPERATOR_ATTRIBUTE: OperatorHandle("source"), 'kwargs': {}})
     executor = _EngineExecutor(script, graph)
     events: list[ExecutorChange] = []
     executor.listen(events.append)

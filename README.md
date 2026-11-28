@@ -1,5 +1,6 @@
 # PyFlow5
-live dataflow graph coding, by connecting python functions
+An experimental visual live coding environment for vfx.
+
 
 ## setup for dev
 create the venv:

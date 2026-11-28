@@ -43,7 +43,7 @@ def test_node_stores_handle_and_exposes_signature_metadata(qtbot: QtBot) -> None
     handle = OperatorHandle("source")
     node = model.addNode(handle)
 
-    assert graph.attributes(node) == {OPERATOR_ATTRIBUTE: handle}
+    assert graph.node(node) == {OPERATOR_ATTRIBUTE: handle}
     assert model.operatorSignature(node) is registry[handle]
     assert list(model.inlets(node)) == ["count", "title", "optional"]
     assert model.inletData(node, "count", InspectorRoles.DataTypeRole) is int
@@ -59,11 +59,11 @@ def test_node_stores_handle_and_exposes_signature_metadata(qtbot: QtBot) -> None
     assert isinstance(view._editors["title"], QLineEdit)
     assert isinstance(view._editors["optional"], QLineEdit)
     assert view._editors["title"].text() == "Hello"
-    assert graph.attributes(node) == {OPERATOR_ATTRIBUTE: handle}
+    assert graph.node(node) == {OPERATOR_ATTRIBUTE: handle}
 
     view._editors["count"].setValue(7)
-    assert graph.attributes(node)["count"] == 7
-    assert graph.attributes(node)[OPERATOR_ATTRIBUTE] is handle
+    assert graph.node(node)["count"] == 7
+    assert graph.node(node)[OPERATOR_ATTRIBUTE] is handle
 
 
 @pytest.mark.asyncio
@@ -101,7 +101,7 @@ async def test_script_submission_refreshes_existing_inspector(qtbot: QtBot) -> N
     assert isinstance(view._editors["added"], QDoubleSpinBox)
     assert view._editors["added"].value() == 1.5
     assert window.operator_list_model.stringList() == ["source"]
-    assert graph.attributes(node) == {OPERATOR_ATTRIBUTE: handle}
+    assert graph.node(node) == {OPERATOR_ATTRIBUTE: handle}
     assert changes == []
 
 
@@ -126,13 +126,13 @@ def test_missing_operator_preserves_inputs_links_and_recovers(qtbot: QtBot) -> N
     assert list(view._editors) == ["extra", "linked"]
     assert isinstance(view._editors["extra"], QSpinBox)
     assert not view._editors["linked"].isEnabled()
-    assert graph.attributes(node)[OPERATOR_ATTRIBUTE] is handle
+    assert graph.node(node)[OPERATOR_ATTRIBUTE] is handle
 
     registry.update(original)
     model.refreshOperatorSignatures({handle})
     assert list(view._editors) == ["value", "extra", "linked"]
     assert isinstance(view._editors["value"], QLineEdit)
-    assert graph.attributes(node)["extra"] == 7
+    assert graph.node(node)["extra"] == 7
 
 
 def test_refresh_keeps_unaffected_inspector_editor(qtbot: QtBot) -> None:

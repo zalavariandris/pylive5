@@ -32,27 +32,16 @@ class Link(Generic[NodeKeyT], NamedTuple):
 
 
 
-class GraphProtocol(Protocol[NodeKeyT]):
+class GraphProtocol(Protocol[NodeKeyT, NodeValueT]):
     def nodes(self) -> Iterable[NodeKeyT]: ...
-    def attributes(self, node: NodeKeyT) -> Mapping[str, object]: ...
+    def attributes(self, node: NodeKeyT) -> NodeValueT: ...
     def in_links(self, node: NodeKeyT) -> Iterable[Link[NodeKeyT]]: ...
     def out_links(self, node: NodeKeyT) -> Iterable[Link[NodeKeyT]]: ...
     def links(self) -> Iterable[Link[NodeKeyT]]: ...
 
 
-class MutableGraphProtocol(
-    GraphProtocol[NodeKeyT], Protocol[NodeKeyT],
-):
-    def add_node(self, node: NodeKeyT, **attributes: object) -> None: ...
-    def remove_node(self, node: NodeKeyT) -> None: ...
-    def add_link(self, source: NodeKeyT, target: NodeKeyT, inlet: str) -> None: ...
-    def remove_link(self, source: NodeKeyT, target: NodeKeyT, inlet: str) -> None: ...
-    def set(self, node: NodeKeyT, name: str, value: object) -> None: ...
-    def update(self, node: NodeKeyT, /, **attributes: object) -> None: ...
-    def unset(self, node: NodeKeyT, name: str) -> None: ...
 
-
-def ancestors(graph: GraphProtocol[NodeKeyT], node: NodeKeyT) -> set[NodeKeyT]:
+def ancestors(graph: GraphProtocol[NodeKeyT, NodeValueT], node: NodeKeyT) -> set[NodeKeyT]:
     if node not in graph.nodes():
         raise ValueError("Node is not in graph")
     found, pending = set(), [link.source for link in graph.in_links(node)]
@@ -64,7 +53,7 @@ def ancestors(graph: GraphProtocol[NodeKeyT], node: NodeKeyT) -> set[NodeKeyT]:
     return found
 
 
-def descendants(graph: GraphProtocol[NodeKeyT], node: NodeKeyT) -> set[NodeKeyT]:
+def descendants(graph: GraphProtocol[NodeKeyT, NodeValueT], node: NodeKeyT) -> set[NodeKeyT]:
     if node not in graph.nodes():
         raise ValueError("Node is not in graph")
     found, pending = set(), [link.target for link in graph.out_links(node)]
@@ -76,7 +65,7 @@ def descendants(graph: GraphProtocol[NodeKeyT], node: NodeKeyT) -> set[NodeKeyT]
     return found
 
 
-def topological_sort(graph: GraphProtocol[NodeKeyT], *roots: NodeKeyT) -> tuple[NodeKeyT, ...]:
+def topological_sort(graph: GraphProtocol[NodeKeyT, NodeValueT], *roots: NodeKeyT) -> tuple[NodeKeyT, ...]:
     nodes = tuple(graph.nodes())
     known_nodes = set(nodes)
     for root in roots:
@@ -115,7 +104,7 @@ class Graph(Generic[NodeKeyT, NodeValueT]):
     """
 
     def __init__(self) -> None:
-        self._nodes: dict[NodeKeyT, Mapping[str, object]] = {}
+        self._nodes: dict[NodeKeyT, NodeValueT] = {}
         self._inputs: dict[NodeKeyT, dict[str, NodeKeyT]] = {} # [dst, [inlet: source]]
         self._outputs: dict[NodeKeyT, dict[NodeKeyT, Set[str]]] = {} # [src, [dst: {in1, in2, ...}]]
 
@@ -136,7 +125,7 @@ class Graph(Generic[NodeKeyT, NodeValueT]):
             for inlet, src in inlets.items():
                 yield Link(src, dst, inlet)
 
-    def add_node(self, node: NodeKeyT, **attributes: object) -> None:
+    def add_node(self, node: NodeKeyT, attributes: NodeValueT) -> None:
         """Add a node with one positional dictionary or keyword attributes.
 
         Passing no data creates an empty dictionary. Positional data keeps
@@ -202,18 +191,25 @@ class Graph(Generic[NodeKeyT, NodeValueT]):
             if not self._outputs[source][target]:
                 del self._outputs[source][target]
 
-    def attributes(self, node: NodeKeyT) -> NodeValueT:
+    def node(self, node: NodeKeyT) -> NodeValueT:
         """Return a live, shallow read-only view of the node's attributes."""
-        return MappingProxyType(self._nodes[node])
+        return self._nodes[node]
 
-    def set_attribute(self, node: NodeKeyT, name: str, value: object) -> None:
-        """Assign one attribute, preserving the node's other attributes."""
-        self.update_attributes(node, **{name: value})
+    def set_node(self, node: NodeKeyT, attributes: NodeValueT) -> None:
+        """Assign the node's attributes dictionary wholesale."""
+        self._nodes[node] = attributes
 
-    def update_attributes(self, node: NodeKeyT, /, **attributes: object) -> None:
-        """Merge keyword attributes into the node's existing dictionary."""
-        self._nodes[node].update(attributes)
+    # @deprecated("set_attribute is deprecated, use set_node instead")
+    # def set_attribute(self, node: NodeKeyT, name: str, value: object) -> None:
+    #     """Assign one attribute, preserving the node's other attributes."""
+    #     self.update_attributes(node, **{name: value})
 
-    def unset_attribute(self, node: NodeKeyT, name: str) -> None:
-        """Remove one attribute; missing nodes or keys raise KeyError."""
-        del self._nodes[node][name]
+    # @deprecated("update_attributes is deprecated, use set_node instead")
+    # def update_attributes(self, node: NodeKeyT, /, **attributes: object) -> None:
+    #     """Merge keyword attributes into the node's existing dictionary."""
+    #     self._nodes[node].update(attributes)
+
+    # @deprecated("unset_attribute is deprecated, use set_node instead")
+    # def unset_attribute(self, node: NodeKeyT, name: str) -> None:
+    #     """Remove one attribute; missing nodes or keys raise KeyError."""
+    #     del self._nodes[node][name]

@@ -140,8 +140,8 @@ async def test_script_changes_refresh_cached_nodes_and_downstream_results(
     name = NodeId("name")
     greeting = NodeId("greeting")
     graph = Graph[NodeId]()
-    graph.add_node(name, __operator__=OperatorHandle("name"), kwargs={})
-    graph.add_node(greeting, __operator__=OperatorHandle("greet"), kwargs={})
+    graph.add_node(name, {OPERATOR_ATTRIBUTE: OperatorHandle("name"), 'kwargs': {}})
+    graph.add_node(greeting, {OPERATOR_ATTRIBUTE: OperatorHandle("greet"), 'kwargs': {}})
     graph.add_link(name, greeting, "value")
     await load_script(worker, script)
     first = await asyncio.wait_for(worker.submit("execute_graph", graph), timeout=2)
@@ -163,7 +163,7 @@ async def test_unchanged_or_failed_scripts_preserve_cached_results(worker: Worke
     script = 'def value(): return object()'
     node = NodeId("value")
     graph = Graph[NodeId]()
-    graph.add_node(node, __operator__=OperatorHandle("value"), kwargs={})
+    graph.add_node(node, {OPERATOR_ATTRIBUTE: OperatorHandle("value"), 'kwargs': {}})
     await load_script(worker, script)
     first = await asyncio.wait_for(worker.submit("execute_graph", graph), timeout=2)
 
@@ -181,7 +181,7 @@ async def test_unchanged_or_failed_scripts_preserve_cached_results(worker: Worke
 async def test_removed_operator_cannot_return_cached_success(worker: Worker) -> None:
     node = NodeId("name")
     graph = Graph[NodeId]()
-    graph.add_node(node, __operator__=OperatorHandle("name"), kwargs={})
+    graph.add_node(node, {OPERATOR_ATTRIBUTE: OperatorHandle("name"), 'kwargs': {}})
     await load_script(worker, 'def name(): return "Ada"')
     await asyncio.wait_for(worker.submit("execute_graph", graph), timeout=2)
 

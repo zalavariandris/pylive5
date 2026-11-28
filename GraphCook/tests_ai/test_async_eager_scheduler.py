@@ -33,8 +33,8 @@ def qt_loop(qapp: QApplication) -> Iterator[QEventLoop]:
 
 
 @pytest.fixture
-def model(qt_loop: QEventLoop) -> Iterator[editor.EngineModel]:
-    model = editor.EngineModel()
+def model(qt_loop: QEventLoop) -> Iterator[editor.EngineDocument]:
+    model = editor.EngineDocument("", Graph[NodeId, editor._NodeConfig]())
     model._execution_timer.setInterval(10)
     try:
         yield model
@@ -53,7 +53,7 @@ async def wait_until(predicate: Callable[[], bool]) -> None:
         await asyncio.sleep(0.005)
 
 
-async def wait_idle(model: editor.EngineModel) -> None:
+async def wait_idle(model: editor.EngineDocument) -> None:
     await wait_until(lambda: not (
         model._executing
         or model._draining
@@ -63,7 +63,7 @@ async def wait_idle(model: editor.EngineModel) -> None:
     ))
 
 
-async def create_hello(model: editor.EngineModel) -> NodeName:
+async def create_hello(model: editor.EngineDocument) -> NodeName:
     model.script.setPlainText(SCRIPT)
     await wait_idle(model)
     node = model.create_node(OperatorHandle("hello"))
@@ -72,8 +72,8 @@ async def create_hello(model: editor.EngineModel) -> NodeName:
     return node
 
 
-def result(model: editor.EngineModel, node: NodeName) -> object:
-    status = model.graph._local_graph.attributes(node)["status"]
+def result(model: editor.EngineDocument, node: NodeName) -> object:
+    status = model.graph._computed_node_states[model.graph._mapToSource(node)]["status"]
     assert isinstance(status, SucceededStatus)
     return status.value
 
@@ -86,7 +86,7 @@ def pause_next_graph(
     original = editor.Executor.execute_subgraph
 
     def execute(
-        executor: editor.Executor, graph: Graph[NodeId],
+        executor: editor.Executor, graph: Graph[NodeId, editor._NodeConfig],
     ) -> dict[NodeId, NodeStatus]:
         if not entered.is_set():
             entered.set()
@@ -105,7 +105,7 @@ def pause_next_graph(
 
 
 def test_only_explicit_operator_columns_schedule_execution(
-    model: editor.EngineModel, qt_loop: QEventLoop,
+    model: editor.EngineDocument, qt_loop: QEventLoop,
 ) -> None:
     async def scenario() -> None:
         node = await create_hello(model)
@@ -126,8 +126,19 @@ def test_only_explicit_operator_columns_schedule_execution(
     qt_loop.run_until_complete(scenario())
 
 
+def test_closed_model_ignores_late_change_signals(model: editor.EngineDocument) -> None:
+    model.close()
+    model.script.setPlainText(SCRIPT)
+    model.request_graph_execution()
+    model.close()
+    assert not model.worker.is_alive()
+    assert not model._script_pending
+    assert not model._graph_pending
+    assert not model._execution_timer.isActive()
+
+
 def test_inputs_and_topology_automatically_recompute(
-    model: editor.EngineModel, qt_loop: QEventLoop,
+    model: editor.EngineDocument, qt_loop: QEventLoop,
 ) -> None:
     async def scenario() -> None:
         node = await create_hello(model)
@@ -164,7 +175,7 @@ def test_inputs_and_topology_automatically_recompute(
 @pytest.mark.parametrize("fail", [False, True], ids=["result", "error"])
 @pytest.mark.parametrize("change", ["input", "script"])
 def test_busy_graph_discards_obsolete_response_and_reruns(
-    model: editor.EngineModel, qt_loop: QEventLoop,
+    model: editor.EngineDocument, qt_loop: QEventLoop,
     monkeypatch: pytest.MonkeyPatch, fail: bool, change: str,
 ) -> None:
     async def scenario() -> None:
@@ -174,7 +185,7 @@ def test_busy_graph_discards_obsolete_response_and_reruns(
 
         def record(nodes: list[NodeName], columns: list[int], roles: list[int]) -> None:
             if node in nodes and 1 in columns:
-                status = model.graph._local_graph.attributes(node)["status"]
+                status = model.graph._computed_node_states[model.graph._mapToSource(node)]["status"]
                 if isinstance(status, SucceededStatus):
                     published.append(status.value)
 
@@ -205,7 +216,7 @@ def test_busy_graph_discards_obsolete_response_and_reruns(
 
 @pytest.mark.parametrize("script", ["def hello(", ""], ids=["invalid", "empty"])
 def test_script_changes_clear_signatures_and_recover(
-    model: editor.EngineModel, qt_loop: QEventLoop, script: str,
+    model: editor.EngineDocument, qt_loop: QEventLoop, script: str,
 ) -> None:
     async def scenario() -> None:
         node = await create_hello(model)
@@ -214,7 +225,7 @@ def test_script_changes_clear_signatures_and_recover(
         model.script.setPlainText(script)
         await wait_idle(model)
         assert model.operators.stringList() == []
-        assert model.graph.nodeData(node, 0) == "-no op-"
+        assert model.graph.nodeData(node, 0) == "hello"
         assert list(model.graph.inlets(node)) == []
         if script:
             assert not model._script_valid
@@ -232,15 +243,12 @@ def test_script_changes_clear_signatures_and_recover(
 
 @pytest.mark.parametrize("action_name", ["execute script", "execute graph"])
 def test_menu_actions_queue_work_while_busy(
-    model: editor.EngineModel, qt_loop: QEventLoop,
+    model: editor.EngineDocument, qt_loop: QEventLoop,
     monkeypatch: pytest.MonkeyPatch, qtbot: QtBot, action_name: str,
 ) -> None:
-    # Use the fixture's model in the real window so both share the same event loop.
-    def create_model() -> editor.EngineModel:
-        return model
-
-    monkeypatch.setattr(editor, "EngineModel", create_model)
+    # Attach the fixture's model to the real window on the same event loop.
     window = editor.Window()
+    window.setModel(model)
     qtbot.addWidget(window)
     action = next(action for action in window.edit_menu.actions() if action.text() == action_name)
 

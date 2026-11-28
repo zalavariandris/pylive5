@@ -37,14 +37,15 @@ class ObservableGraph(Graph[NodeKeyT, NodeValueT]):
         for callback in tuple(self._listeners):
             callback(change)
 
-    def add_node(self, node: NodeKeyT, **attributes: object) -> None:
-        super().add_node(node, **attributes)
+    def add_node(self, node: NodeKeyT, attributes: NodeValueT) -> None:
+        super().add_node(node, attributes)
         self._notify(GraphChange(
-            nodes=MappingChanges(kind="map", added={node: dict(attributes)}),
+            nodes=MappingChanges(kind="map", 
+                added={node: dict(attributes)}),
         ))
 
     def remove_node(self, node: NodeKeyT) -> None:
-        attributes = dict(self.attributes(node))
+        attributes = dict(self.node(node))
         removed_links = set(self.in_links(node)).union(self.out_links(node))
         super().remove_node(node)
 
@@ -55,7 +56,7 @@ class ObservableGraph(Graph[NodeKeyT, NodeValueT]):
 
     def update_attributes(self, node: NodeKeyT, /, **attributes: object) -> None:
         """Merge attributes and emit one notification after the mutation."""
-        old = self.attributes(node)
+        old = self.node(node)
 
         if not attributes:
             return
@@ -76,7 +77,7 @@ class ObservableGraph(Graph[NodeKeyT, NodeValueT]):
         ))
 
     def unset_attribute(self, node: NodeKeyT, name: str) -> None:
-        attributes = self.attributes(node)
+        attributes = self.node(node)
         if name not in attributes:
             return # Attribute not present, nothing to unset #todo: consider raising an error
         old = attributes[name]
