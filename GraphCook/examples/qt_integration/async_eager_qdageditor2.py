@@ -4,31 +4,33 @@ from copy import copy
 from dataclasses import dataclass
 from inspect import Parameter
 from textwrap import dedent
-from typing import Any, Callable, Iterable, Mapping, Iterable, Literal, Any, cast
-
+from typing import Any, Callable, Iterable, Mapping, Iterable, Literal, TypedDict, cast
+from typing import TypedDict
+from typing import Any, Callable, Self
 from threading import Thread
 from queue import Queue
 import concurrent.futures
 import json
 import logging
-import os
-from tempfile import NamedTemporaryFile
-from xml.dom.minidom import Document
+
 
 from unique_names_generator import get_random_name
-from graphcook.core.changes import ObservableValue
-from qasync import QEventLoop, asyncSlot
+
+from pathlib import Path
+
 
 from qtpy.QtCore import QPointF, QTimer, Qt, QObject
 from qtpy.QtCore import QSettings, QStringListModel
 from qtpy.QtCore import Qt
-from qtpy.QtCore import Signal, Slot
+from qtpy.QtCore import Signal, Slot, SignalInstance
 from qtpy.QtGui import QTextDocument
 from qtpy.QtGui import QCloseEvent
 from qtpy.QtWidgets import QFrame, QGridLayout, QListView, QMenuBar, QSplitter, QStackedLayout, QStackedWidget, QStatusBar, QTabWidget, QVBoxLayout, QWidget
 from qtpy.QtWidgets import QSplitter
 from qtpy.QtWidgets import QMessageBox
-
+from qtpy.QtGui import QContextMenuEvent
+from qasync import QEventLoop, asyncSlot
+import PySide6QtAds as ads
 
 from qdageditor5.core.inspector_roles import InspectorRoles
 from qdageditor5.models.abstract_dag_model import (
@@ -45,12 +47,25 @@ from concurrent.futures import Future
 from qdageditor5.views.node_inspector_view import NodeInspectorView
 from qdageditor5.models.graph_selection_model import GraphSelectionModel
 from qdageditor5.views.directional_graph_view_5 import DirectionalGraphView5
+from qdageditor5.views.node_inspector_view import NodeInspectorView
+from qdageditor5.views.node_data_viewer import NodeDataViewer
+from qdageditor5.models.graph_selection_model import GraphSelectionModel
+from qdageditor5.views.directional_graph_view_5 import DirectionalGraphView5
 
 from myqtx.widgets.displaywidget import DisplayWidget
 from myqtx.selection_dialog_view import SelectionDialog
+from myqtx.selection_dialog_view import SelectionDialog
+from myqtx.logview import LogView
+from myqtx.document_model.document_model import (
+    DocumentModel,
+    DocumentSession,
+    DocumentActions
+)
 from QtScriptEditorAdvanced import ScriptEditAdvanced
 
+from graphcook.core.changes import ObservableValue
 from graphcook.observable_graph import GraphChange, ObservableGraph
+from graphcook.core.graph import descendants
 from graphcook.core.cache import MemoryCache
 from graphcook.core.graph import Graph, Link
 from graphcook.core.execution_status import (
@@ -72,17 +87,17 @@ from graphcook.eager_observable_engine import (
     ExecutionResult
 )
 from graphcook.eager_observable_engine import OperatorSignature
-from myutils.source_diff import ast_functions_diff, FunctionsDiff
 
-worker_logger = logging.getLogger("graphcook.worker")
+
 from myutils.source_diff import ast_functions_diff, FunctionsDiff
-from qtpy.QtGui import QContextMenuEvent
 
 from rich.console import Console
 from rich.markup import escape
 
+
+worker_logger = logging.getLogger("graphcook.worker")
 console = Console(stderr=True, force_terminal=True)
-from typing import TypedDict, Any, Callable
+
 
 class _NodeConfig(TypedDict):
     __operator__: OperatorHandle
@@ -162,7 +177,7 @@ class Executor:
         return statuses
 
 
-from graphcook.core.graph import descendants
+
 # class Invalidator:
 #     def __init__(self, graph: ObservableGraph[NodeId]) -> None:
 #         self.graph = graph
@@ -324,15 +339,7 @@ class ExecutorClient:
 ##########
 # MODELS #
 ##########
-from pathlib import Path
 
-from myqtx.document_model.document_model import (
-    DocumentModel,
-    DocumentSession,
-    DocumentActions
-)
-
-from typing import TypedDict
 
 class _ComputedNodeState(TypedDict):
     signature: OperatorSignature | None
@@ -677,7 +684,7 @@ class EngineConfig:
             graph=deserialize_graph(data['graph']),
         )
 
-from typing import Any, Callable, Self
+
 class EngineDocument(DocumentModel):
     scriptStatusChanged = Signal(str, bool)
     graphStatusChanged = Signal(str, bool)
@@ -907,23 +914,6 @@ class EngineDocument(DocumentModel):
         return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
 
 
-from qdageditor5.views.node_inspector_view import NodeInspectorView
-from qdageditor5.views.node_data_viewer import NodeDataViewer
-from qdageditor5.models.graph_selection_model import GraphSelectionModel
-from qdageditor5.views.directional_graph_view_5 import DirectionalGraphView5
-
-
-from myqtx.selection_dialog_view import SelectionDialog
-from myqtx.logview import LogView
-
-from qtpy.QtCore import (
-    QEvent, 
-    QObject, 
-    Qt, 
-    Signal, 
-    SignalInstance,
-    Slot
-)
 
 
 def serialize_graph(graph: Graph[NodeId, _NodeConfig]) -> dict[str, Any]:
@@ -975,7 +965,7 @@ def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
         )
     return graph
 
-import PySide6QtAds as ads
+
 class Window(QWidget):
     def __init__(
         self, *, session: DocumentSession[EngineDocument] | None = None,
