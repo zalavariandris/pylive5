@@ -41,10 +41,12 @@ class _TeeStream:
     def isatty(self) -> bool:
         return self._original is not None and self._original.isatty()
 
+
 class LogView(QWidget):
     def __init__(self, logger: logging.Logger|None=None):
         super().__init__()
         self.log_widget:FXOutputLogWidget = FXOutputLogWidget()
+        self.log_widget.clear_button.setVisible(False)
         main_layout = QVBoxLayout()
         main_layout.setContentsMargins(0, 0, 0, 0)
         self.setLayout(main_layout)

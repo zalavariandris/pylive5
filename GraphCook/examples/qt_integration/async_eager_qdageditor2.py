@@ -19,12 +19,11 @@ from unique_names_generator import get_random_name
 from pathlib import Path
 
 
-from qtpy.QtCore import QPointF, QTimer, Qt, QObject
+from qtpy.QtCore import QAbstractItemModel, QPointF, QTimer, Qt, QObject
 from qtpy.QtCore import QSettings, QStringListModel
 from qtpy.QtCore import Qt
 from qtpy.QtCore import Signal, Slot, SignalInstance
-from qtpy.QtGui import QTextDocument
-<<<<<<< Updated upstream
+from qtpy.QtGui import QColor, QTextDocument
 from qtpy.QtGui import QCloseEvent
 from qtpy.QtWidgets import QFrame, QGridLayout, QListView, QMenuBar, QSplitter, QStackedLayout, QStackedWidget, QStatusBar, QTabWidget, QVBoxLayout, QWidget
 from qtpy.QtWidgets import QSplitter
@@ -32,13 +31,11 @@ from qtpy.QtWidgets import QMessageBox
 from qtpy.QtGui import QContextMenuEvent
 from qasync import QEventLoop, asyncSlot
 import PySide6QtAds as ads
-=======
 from qtpy.QtGui import QAction, QCloseEvent, QTextCursor
 from qtpy.QtWidgets import QAbstractScrollArea, QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QListView, QMenuBar, QSizePolicy, QSplitter, QStackedLayout, QStackedWidget, QStatusBar, QTabWidget, QVBoxLayout, QWidget
 from qtpy.QtWidgets import QDockWidget, QMainWindow, QSplitter
 from qtpy.QtWidgets import QMenu, QMessageBox, QPlainTextEdit
 
->>>>>>> Stashed changes
 
 from qdageditor5.core.inspector_roles import InspectorRoles
 from qdageditor5.models.abstract_dag_model import (
@@ -972,6 +969,56 @@ class EngineDocument(DocumentModel):
         return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
 
 
+
+class GraphViewWithInspector(DirectionalGraphView5):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.inspector = NodeInspectorView(parent=self)
+        self.inspector.setAttribute(
+            Qt.WidgetAttribute.WA_NoMousePropagation,
+            True,
+        )
+        self.inspector.setFrameShape(QFrame.Shape.NoFrame)
+        self.inspector.setAutoFillBackground(True)
+        self.inspector.setFrameShadow(QFrame.Shadow.Raised)
+        inspector_layout = QVBoxLayout(self)
+        inspector_layout.setContentsMargins(16, 16, 16, 16)
+        inspector_layout.addWidget(
+            self.inspector,
+            alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
+        )
+
+        # add shadow
+        inspector_shadow = QGraphicsDropShadowEffect(parent=self.inspector)
+        shadow_color = QColor(0, 0, 0, 128)
+        inspector_shadow.setColor(shadow_color)
+        inspector_shadow.setBlurRadius(16)
+        inspector_shadow.setOffset(2, 2)
+        self.inspector.setGraphicsEffect(inspector_shadow)
+        
+        self.inspector.hide()
+
+    def _handleCurrentNodeChanged(self, current, previous) -> None:
+        print("handle", current, previous)
+        super()._handleCurrentNodeChanged(current, previous)
+        if current:
+            self.inspector.show()
+            
+        else:
+            self.inspector.hide()
+
+    def _handle_nodesSelectionChanged(self, selected, deselected) -> None:
+        super()._handle_nodesSelectionChanged(selected, deselected)
+        if self.selectionModel() is None:
+            return
+
+        if self.selectionModel().currentNode() in selected:
+            self.inspector.show()
+
+        if self.selectionModel().currentNode() in deselected:
+            self.inspector.hide()
+
+
 class Window(QWidget):
     def __init__(
         self, *, session: DocumentSession[EngineDocument] | None = None,
@@ -1006,13 +1053,12 @@ class Window(QWidget):
 
         self.operators_view = QListView()
 
-        self.graph_edit = DirectionalGraphView5()
+        self.graph_edit = GraphViewWithInspector()
         self.graph_edit.setFrameShape(QFrame.Shape.NoFrame)
         self.graph_edit.requestNode.connect(self.open_new_node_dialog)
         self.graph_edit.requestLink.connect(self._add_link)
 
-        self.inspector = NodeInspectorView()
-        self.inspector.setFrameShape(QFrame.Shape.NoFrame)
+
 
         self.output_viewer = NodeDataViewer()
         self.output_viewer.setDisplayColumn(1)
@@ -1052,13 +1098,13 @@ class Window(QWidget):
         self.operators_view.setModel(model.operators if model is not None else None)
         graph = model.graph if model is not None else None
         self.graph_edit.setModel(graph)
-        self.inspector.setModel(graph)
+        self.graph_edit.inspector.setModel(graph)
         self.output_viewer.setModel(graph)
 
         if model is not None:
             # Replace the views' automatic selections with one shared selection.
             default_selections = (
-                self.inspector.selectionModel(), self.output_viewer.selectionModel(),
+                self.graph_edit.inspector.selectionModel(), self.output_viewer.selectionModel(),
             )
             self._setSelectionModel(GraphSelectionModel(model.graph, parent=self))
             for selection in default_selections:
@@ -1078,7 +1124,7 @@ class Window(QWidget):
     def _setSelectionModel(self, selection_model: GraphSelectionModel | None) -> None:
         self.graphselection = selection_model
         self.graph_edit.setSelectionModel(self.graphselection)
-        self.inspector.setSelectionModel(self.graphselection)
+        self.graph_edit.inspector.setSelectionModel(self.graphselection)
         self.output_viewer.setSelectionModel(self.graphselection)
 
     def _update_model_enabled(self) -> None:
@@ -1089,7 +1135,7 @@ class Window(QWidget):
             action.setEnabled(enabled)
         for widget in (
             self.script_edit, self.operators_view, self.graph_edit,
-            self.inspector, self.output_viewer,
+            self.graph_edit.inspector, self.output_viewer,
         ):
             widget.setEnabled(enabled)
 
@@ -1147,9 +1193,7 @@ class Window(QWidget):
         self.operators_dock = _create_dock(
             "Operators", "operators", self.operators_view,
         )
-        self.inspector_dock = _create_dock(
-            "Inspector", "inspector", self.inspector,
-        )
+
         self.output_dock = _create_dock(
             "Output", "output", self.output_viewer,
         )
@@ -1165,11 +1209,7 @@ class Window(QWidget):
             script_area
         )
 
-        inspector_area = self.dock_manager.addDockWidget(
-            ads.RightDockWidgetArea,
-            self.inspector_dock,
-            graph_area,
-        )
+
 
         self.dock_manager.addDockWidget(
             ads.RightDockWidgetArea,
@@ -1200,41 +1240,34 @@ class Window(QWidget):
         )
 
     def __simple_layout(self):
+        gap = 4
+        main_layout = QVBoxLayout()
+        self.setLayout(main_layout)
+        main_layout.setMenuBar(self.menuBar())
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(gap)
+
         # Simple Layout
-        splitter = QSplitter()
+        horizontal_splitter = QSplitter()
+        horizontal_splitter.setHandleWidth(gap)
         left_area = QTabWidget()
-        left_area.addTab(self.script_edit, "Script")
-        graph_with_inspector = QWidget()
-        grid_layout = QGridLayout()
-        grid_layout.setContentsMargins(16, 16, 16, 16)
-        grid_layout.addWidget(self.graph_edit, 0, 0)
-        inspector_shadow = QGraphicsDropShadowEffect()
-        inspector_shadow.setColor(Qt.GlobalColor.magenta)
-        inspector_shadow.setBlurRadius(0)
-        inspector_shadow.setOffset(-12, 12)
-        self.inspector.setGraphicsEffect(inspector_shadow)
-        self.inspector.setAutoFillBackground(True)
-        grid_layout.addWidget(
-            self.inspector,
-            0, 0,
-            alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight
-        )
-        self.inspector.raise_()
-        graph_with_inspector.setLayout(grid_layout)
-        left_area.addTab(graph_with_inspector, "Graph")
-        left_area.setCurrentWidget(graph_with_inspector)
         right_area = QTabWidget()
+        horizontal_splitter.addWidget(left_area)
+        horizontal_splitter.addWidget(right_area)
+        main_layout.addWidget(horizontal_splitter)
+        main_layout.addWidget(self.log_view)
+
+        left_area.addTab(self.script_edit, "Script")
+   
+
+        left_area.addTab(self.graph_edit, "Graph")
+        left_area.setCurrentWidget(self.graph_edit)
+        
         right_area.addTab(self.output_viewer, "Output")
         
-        splitter.addWidget(left_area)
-        splitter.addWidget(right_area)
-        splitter.setSizes([self.width() // 2, self.width() // 2])
-        main_layout = QVBoxLayout()
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setMenuBar(self.menuBar())
-        main_layout.addWidget(splitter)
-        main_layout.addWidget(self.log_view)
-        self.setLayout(main_layout)
+        
+        horizontal_splitter.setSizes([self.width() // 2, self.width() // 2])
+
         # self.setCentralWidget(main_layout)
 
     def _add_link(

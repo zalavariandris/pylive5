@@ -337,13 +337,22 @@ class DirectionalGraphView5(QFrame):
         if selection_model is not None:
             self._selection_model_connections = [
                 (selection_model.linksSelectionChanged, self.update),
-                (selection_model.nodesSelectionChanged, self.update),
-                (selection_model.currentNodeChanged, self.update),
+                (selection_model.nodesSelectionChanged, self._handle_nodesSelectionChanged),
+                (selection_model.currentNodeChanged, self._handleCurrentNodeChanged),
                 (selection_model.currentLinkChanged, self.update),
             ]
             for signal, slot in self._selection_model_connections:
                 signal.connect(slot)
         self._selection_model = selection_model
+        self.update()
+
+    def selectionModel(self) -> GraphSelectionModel|None:
+        return self._selection_model
+
+    def _handleCurrentNodeChanged(self, current:NodeName|None, previous:NodeName|None = None) -> None:
+        self.update()
+
+    def _handle_nodesSelectionChanged(self, selected, deselected) -> None:
         self.update()
 
     def nodePosition(self, node: NodeName) -> QPointF:
