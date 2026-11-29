@@ -684,6 +684,56 @@ class EngineConfig:
             graph=deserialize_graph(data['graph']),
         )
 
+def serialize_graph(graph: Graph[NodeId, _NodeConfig]) -> dict[str, Any]:
+    serialized: dict[str, Any] = {
+        "nodes": {},
+        "links": []
+    }
+    for node_id in graph.nodes():
+        config = graph.node(node_id)
+        serialized["nodes"][node_id.id] = {
+            "__operator__": config["__operator__"].name,
+            "kwargs": dict(config["kwargs"])
+        }
+    for link in graph.links():
+        serialized["links"].append({
+            "source": link.source.id,
+            "target": link.target.id,
+            "inlet": link.inlet
+        })
+    return serialized
+
+
+def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
+    if not isinstance(serialized, dict):
+        raise ValueError("Graph must contain nodes and links")
+    nodes, links = serialized["nodes"], serialized["links"]
+    if not isinstance(nodes, dict) or not isinstance(links, list):
+        raise ValueError("Graph nodes must be an object and links must be a list")
+    graph = Graph[NodeId, _NodeConfig]()
+    for node_id, config in nodes.items():
+        if (
+            not isinstance(node_id, str)
+            or not isinstance(config, dict)
+            or not isinstance(config.get("__operator__"), str)
+            or not isinstance(config.get("kwargs"), dict)
+        ):
+            raise ValueError("Each node needs a string ID, operator name, and kwargs object")
+        graph.add_node(NodeId(node_id), _NodeConfig(
+            __operator__=OperatorHandle(config["__operator__"]),
+            kwargs=dict(config["kwargs"])
+        ))
+    for link in links:
+        if not isinstance(link, dict) or not all(
+            isinstance(link.get(key), str) for key in ("source", "target", "inlet")
+        ):
+            raise ValueError("Each link needs source, target, and inlet strings")
+        graph.add_link(
+            NodeId(link["source"]), NodeId(link["target"]), link["inlet"]
+        )
+    return graph
+
+
 
 class EngineDocument(DocumentModel):
     scriptStatusChanged = Signal(str, bool)
@@ -912,58 +962,6 @@ class EngineDocument(DocumentModel):
     def serialize(self) -> bytes:
         config = EngineConfig(self.script.toPlainText(), self.graph.toPlainGraph())
         return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
-
-
-
-
-def serialize_graph(graph: Graph[NodeId, _NodeConfig]) -> dict[str, Any]:
-    serialized: dict[str, Any] = {
-        "nodes": {},
-        "links": []
-    }
-    for node_id in graph.nodes():
-        config = graph.node(node_id)
-        serialized["nodes"][node_id.id] = {
-            "__operator__": config["__operator__"].name,
-            "kwargs": dict(config["kwargs"])
-        }
-    for link in graph.links():
-        serialized["links"].append({
-            "source": link.source.id,
-            "target": link.target.id,
-            "inlet": link.inlet
-        })
-    return serialized
-
-
-def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
-    if not isinstance(serialized, dict):
-        raise ValueError("Graph must contain nodes and links")
-    nodes, links = serialized["nodes"], serialized["links"]
-    if not isinstance(nodes, dict) or not isinstance(links, list):
-        raise ValueError("Graph nodes must be an object and links must be a list")
-    graph = Graph[NodeId, _NodeConfig]()
-    for node_id, config in nodes.items():
-        if (
-            not isinstance(node_id, str)
-            or not isinstance(config, dict)
-            or not isinstance(config.get("__operator__"), str)
-            or not isinstance(config.get("kwargs"), dict)
-        ):
-            raise ValueError("Each node needs a string ID, operator name, and kwargs object")
-        graph.add_node(NodeId(node_id), _NodeConfig(
-            __operator__=OperatorHandle(config["__operator__"]),
-            kwargs=dict(config["kwargs"])
-        ))
-    for link in links:
-        if not isinstance(link, dict) or not all(
-            isinstance(link.get(key), str) for key in ("source", "target", "inlet")
-        ):
-            raise ValueError("Each link needs source, target, and inlet strings")
-        graph.add_link(
-            NodeId(link["source"]), NodeId(link["target"]), link["inlet"]
-        )
-    return graph
 
 
 class Window(QWidget):
