@@ -19,22 +19,21 @@ from unique_names_generator import get_random_name
 from pathlib import Path
 
 
-from qtpy.QtCore import QAbstractItemModel, QPointF, QTimer, Qt, QObject
-from qtpy.QtCore import QSettings, QStringListModel
-from qtpy.QtCore import Qt
-from qtpy.QtCore import Signal, Slot, SignalInstance
-from qtpy.QtGui import QColor, QTextDocument
-from qtpy.QtGui import QCloseEvent
-from qtpy.QtWidgets import QFrame, QGridLayout, QListView, QMenuBar, QSplitter, QStackedLayout, QStackedWidget, QStatusBar, QTabWidget, QVBoxLayout, QWidget
-from qtpy.QtWidgets import QSplitter
-from qtpy.QtWidgets import QMessageBox
-from qtpy.QtGui import QContextMenuEvent
+from qtpy.QtCore import (
+    QAbstractItemModel, QPointF, QTimer, Qt, QObject, QSettings, 
+    QStringListModel, Signal, Slot, SignalInstance
+)
+from qtpy.QtGui import (
+    QColor, QTextDocument, QCloseEvent, QContextMenuEvent
+)
+from qtpy.QtWidgets import (
+    QFrame, QGridLayout, QListView, QMenuBar, QStackedLayout, QStackedWidget, 
+    QStatusBar, QTabWidget, QVBoxLayout, QWidget, QSplitter,QMessageBox
+)
+
+
 from qasync import QEventLoop, asyncSlot
 import PySide6QtAds as ads
-from qtpy.QtGui import QAction, QCloseEvent, QTextCursor
-from qtpy.QtWidgets import QAbstractScrollArea, QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QListView, QMenuBar, QSizePolicy, QSplitter, QStackedLayout, QStackedWidget, QStatusBar, QTabWidget, QVBoxLayout, QWidget
-from qtpy.QtWidgets import QDockWidget, QMainWindow, QSplitter
-from qtpy.QtWidgets import QMenu, QMessageBox, QPlainTextEdit
 
 
 from qdageditor5.core.inspector_roles import InspectorRoles
@@ -49,13 +48,11 @@ from qdageditor5.models.abstract_dag_model import (
 
 from concurrent.futures import Future
 
-from qdageditor5.views.node_inspector_view import NodeInspectorView
 from qdageditor5.models.graph_selection_model import GraphSelectionModel
-from qdageditor5.views.directional_graph_view_5 import DirectionalGraphView5
-from qdageditor5.views.node_inspector_view import NodeInspectorView
+# from qdageditor5.views.directional_graph_view_5 import DirectionalGraphView5
+from qdageditor5.views.graph_view_with_inspector import GraphViewWithInspector
 from qdageditor5.views.node_data_viewer import NodeDataViewer
 from qdageditor5.models.graph_selection_model import GraphSelectionModel
-from qdageditor5.views.directional_graph_view_5 import DirectionalGraphView5
 
 from myqtx.widgets.displaywidget import DisplayWidget
 from myqtx.selection_dialog_view import SelectionDialog
@@ -180,7 +177,6 @@ class Executor:
 
         self.node_statuses = statuses
         return statuses
-
 
 
 # class Invalidator:
@@ -762,11 +758,11 @@ class EngineDocument(DocumentModel):
         self.client = ExecutorClient(self._tasks)
 
         # models
-        self.script = QTextDocument(script, self)
+        self.script_model = QTextDocument(script, self)
         self.operators = QStringListModel(self)
 
         self.worker.start()
-        self.graph = EagerGraphModel(graph, parent=self)
+        self.graph_model = EagerGraphModel(graph, parent=self)
 
         # Graph Execution Scheduler
         class Scheduler(QObject):
@@ -783,16 +779,16 @@ class EngineDocument(DocumentModel):
         self._execution_timer.setInterval(1000//60)
         self._execution_timer.timeout.connect(self._drain_execution)
 
-        self.script.contentsChanged.connect(self.request_script_execution)
-        self.graph.nodesDataChanged.connect(lambda nodes, columns, roles: 
+        self.script_model.contentsChanged.connect(self.request_script_execution)
+        self.graph_model.nodesDataChanged.connect(lambda nodes, columns, roles: 
             self.request_graph_execution() if 0 in columns else None)
 
         for signal in (
-            self.graph.nodesAdded,
-            self.graph.nodesRemoved,
-            self.graph.inletDataChanged,
-            self.graph.linksAdded,
-            self.graph.linksRemoved,
+            self.graph_model.nodesAdded,
+            self.graph_model.nodesRemoved,
+            self.graph_model.inletDataChanged,
+            self.graph_model.linksAdded,
+            self.graph_model.linksRemoved,
         ):
             signal.connect(self.request_graph_execution)
 
@@ -807,7 +803,7 @@ class EngineDocument(DocumentModel):
 
     def create_node(self, handle: OperatorHandle) -> NodeName:
         signature = self._operator_signatures[handle]
-        return self.graph.addNode(handle, signature)
+        return self.graph_model.addNode(handle, signature)
 
     def _handle_client_changes(self, changes):
         if operator_changes:=changes.get("operators", dict):
@@ -840,7 +836,7 @@ class EngineDocument(DocumentModel):
 
         try:
             signatures = await self.client.execute_script(
-                self.script.toPlainText()
+                self.script_model.toPlainText()
             )
         except Exception as exc:
             if self._closed or self._script_pending:
@@ -854,7 +850,7 @@ class EngineDocument(DocumentModel):
             )
 
             # update graphmodel
-            self.graph.refreshOperatorSignatures({})
+            self.graph_model.refreshOperatorSignatures({})
         else:
             if self._closed or self._script_pending:
                 return
@@ -869,7 +865,7 @@ class EngineDocument(DocumentModel):
             )
 
             # # update graphmodel
-            self.graph.refreshOperatorSignatures(signatures)
+            self.graph_model.refreshOperatorSignatures(signatures)
 
                 
         finally:
@@ -884,7 +880,7 @@ class EngineDocument(DocumentModel):
         self.graphStatusChanged.emit("Executing graph...", False)
 
         try:
-            compute_graph = self.graph.toPlainGraph()
+            compute_graph = self.graph_model.toPlainGraph()
             statuses = await self.client.execute_graph(compute_graph)
 
             # Edits made during execution belong to the next snapshot.
@@ -892,9 +888,9 @@ class EngineDocument(DocumentModel):
                 return
 
             for node_id, status in statuses.items():
-                node = self.graph._mapFromSource(node_id)
-                if node in self.graph.nodes():
-                    self.graph.updateNodeStatus(node, status)
+                node = self.graph_model._mapFromSource(node_id)
+                if node in self.graph_model.nodes():
+                    self.graph_model.updateNodeStatus(node, status)
 
             failure = next(
                 (
@@ -965,58 +961,8 @@ class EngineDocument(DocumentModel):
         return cls(script=config.script, graph=config.graph)
 
     def serialize(self) -> bytes:
-        config = EngineConfig(self.script.toPlainText(), self.graph.toPlainGraph())
+        config = EngineConfig(self.script_model.toPlainText(), self.graph_model.toPlainGraph())
         return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
-
-
-
-class GraphViewWithInspector(DirectionalGraphView5):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.inspector = NodeInspectorView(parent=self)
-        self.inspector.setAttribute(
-            Qt.WidgetAttribute.WA_NoMousePropagation,
-            True,
-        )
-        self.inspector.setFrameShape(QFrame.Shape.NoFrame)
-        self.inspector.setAutoFillBackground(True)
-        self.inspector.setFrameShadow(QFrame.Shadow.Raised)
-        inspector_layout = QVBoxLayout(self)
-        inspector_layout.setContentsMargins(16, 16, 16, 16)
-        inspector_layout.addWidget(
-            self.inspector,
-            alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
-        )
-
-        # add shadow
-        inspector_shadow = QGraphicsDropShadowEffect(parent=self.inspector)
-        shadow_color = QColor(0, 0, 0, 128)
-        inspector_shadow.setColor(shadow_color)
-        inspector_shadow.setBlurRadius(16)
-        inspector_shadow.setOffset(2, 2)
-        self.inspector.setGraphicsEffect(inspector_shadow)
-        
-        self.inspector.hide()
-
-    def _handleCurrentNodeChanged(self, current, previous) -> None:
-        print("handle", current, previous)
-        super()._handleCurrentNodeChanged(current, previous)
-        if current:
-            self.inspector.show()
-            
-        else:
-            self.inspector.hide()
-
-    def _handle_nodesSelectionChanged(self, selected, deselected) -> None:
-        super()._handle_nodesSelectionChanged(selected, deselected)
-        if self.selectionModel() is None:
-            return
-
-        if self.selectionModel().currentNode() in selected:
-            self.inspector.show()
-
-        if self.selectionModel().currentNode() in deselected:
-            self.inspector.hide()
 
 
 class Window(QWidget):
@@ -1058,8 +1004,6 @@ class Window(QWidget):
         self.graph_edit.requestNode.connect(self.open_new_node_dialog)
         self.graph_edit.requestLink.connect(self._add_link)
 
-
-
         self.output_viewer = NodeDataViewer()
         self.output_viewer.setDisplayColumn(1)
 
@@ -1094,9 +1038,9 @@ class Window(QWidget):
         self.statusbar.clearMessage()
         self.statusbar.setStyleSheet("")
 
-        self.script_edit.setDocument(model.script if model is not None else self._empty_script)
+        self.script_edit.setDocument(model.script_model if model is not None else self._empty_script)
         self.operators_view.setModel(model.operators if model is not None else None)
-        graph = model.graph if model is not None else None
+        graph = model.graph_model if model is not None else None
         self.graph_edit.setModel(graph)
         self.graph_edit.inspector.setModel(graph)
         self.output_viewer.setModel(graph)
@@ -1106,7 +1050,7 @@ class Window(QWidget):
             default_selections = (
                 self.graph_edit.inspector.selectionModel(), self.output_viewer.selectionModel(),
             )
-            self._setSelectionModel(GraphSelectionModel(model.graph, parent=self))
+            self._setSelectionModel(GraphSelectionModel(model.graph_model, parent=self))
             for selection in default_selections:
                 if selection is not None:
                     selection.deleteLater()
@@ -1274,7 +1218,7 @@ class Window(QWidget):
         self, source: NodeName, outlet: OutletName, target: NodeName, inlet: InletName,
     ) -> None:
         if self._engine_model is not None:
-            self._engine_model.graph.addLinks([(source, outlet, target, inlet)])
+            self._engine_model.graph_model.addLinks([(source, outlet, target, inlet)])
 
     def open_new_node_dialog(self, scene_pos: QPointF, source: object) -> None:
         model = self._engine_model
@@ -1337,15 +1281,15 @@ if __name__ == "__main__":
     )
     session_path = Path(settings.fileName()).with_name("async_eager_qdageditor2.session.json")
     session = DocumentSession(EngineDocument, session_path)
-    editor = Window(session=session, settings=settings)
-    model = None
+    window = Window(session=session, settings=settings)
+    document = None
     try:
-        model = session.restore()
+        document = session.restore()
     except Exception as error:
         print(f"Failed to restore session: {error}", file=sys.stderr)
 
-    if model is None:
-        model = EngineDocument(
+    if document is None:
+        document = EngineDocument(
             dedent("""\
                 def the_name():
                     return "Mása"
@@ -1359,18 +1303,18 @@ if __name__ == "__main__":
             Graph[NodeId, _NodeConfig](),
         )
 
-    editor.setModel(model)
-    model.request_script_execution()
+    window.setModel(document)
+    document.request_script_execution()
 
-    editor.show()
-    editor.graph_edit.centerNodes()
+    window.show()
+    window.graph_edit.centerNodes()
     # loop.call_soon(editor.submit_execute_script)
     with loop:
         try:
             loop.run_forever()
         finally:
-            editor.close()
-            model.close()
+            window.close()
+            document.close()
 
 
 

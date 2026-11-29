@@ -88,8 +88,8 @@ def test_close_and_launch_restore_unsaved_content_with_a_fresh_layout(
     if saved:
         document.save_as(filename)
     original_stamp = document.file_stamp
-    document.script.setPlainText(SCRIPT + "# unsaved Árviz\n")
-    document.graph.setInletData("source", "number", 7, Qt.ItemDataRole.EditRole)
+    document.script_model.setPlainText(SCRIPT + "# unsaved Árviz\n")
+    document.graph_model.setInletData("source", "number", 7, Qt.ItemDataRole.EditRole)
     expected = json.loads(document.serialize())
     window = make_window()
     window.setModel(document)
@@ -144,7 +144,7 @@ def test_external_change_while_closed_requires_confirmation_after_restore(
     filename = tmp_path / "original.cook.json"
     document.save_as(filename)
     original_stamp = document.file_stamp
-    document.script.setPlainText(SCRIPT + "# local edit\n")
+    document.script_model.setPlainText(SCRIPT + "# local edit\n")
     expected = document.serialize()
     window = make_window()
     window.setModel(document)
@@ -200,7 +200,7 @@ def test_open_remembers_the_stamp_and_atomic_failure_preserves_the_file(
     try:
         original_stamp = opened.file_stamp
         assert original_stamp == editor.FileStamp.from_stat(filename.stat())
-        opened.script.setPlainText(SCRIPT + "# edited\n")
+        opened.script_model.setPlainText(SCRIPT + "# edited\n")
 
         def fail_replace(path: Path, target: Path) -> Path:
             raise OSError("Replacement failed")
@@ -228,7 +228,7 @@ def test_failed_session_save_can_cancel_closing_without_losing_the_document(
     session.save(document)
     session_path = tmp_path / "session.json"
     previous = session_path.read_bytes()
-    document.script.setPlainText(SCRIPT + "# another edit\n")
+    document.script_model.setPlainText(SCRIPT + "# another edit\n")
 
     def fail_write(path: Path, contents: bytes) -> editor.FileStamp:
         raise OSError("Disk is full")
@@ -296,7 +296,7 @@ def test_session_uses_the_supplied_document_type_without_a_window(
         pass
 
     document.save_as(tmp_path / "original.cook.json")
-    document.script.setPlainText(SCRIPT + "# unsaved\n")
+    document.script_model.setPlainText(SCRIPT + "# unsaved\n")
     session.save(document)
     specialized_session = editor.DocumentSession(SpecializedDocument, tmp_path / "session.json")
     restored = specialized_session.restore()

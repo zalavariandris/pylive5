@@ -87,13 +87,13 @@ def test_replacement_and_detachment_rebind_all_views_and_selections(
     first.save_as(tmp_path / "first.cook.json")
 
     window.setModel(second)
-    assert window.script_edit.document() is second.script
+    assert window.script_edit.document() is second.script_model
     assert window.operators_view.model() is second.operators
-    assert window.graph_edit._model is second.graph
-    assert window.inspector.model() is second.graph
-    assert window.output_viewer.model() is second.graph
+    assert window.graph_edit._model is second.graph_model
+    assert window.inspector.model() is second.graph_model
+    assert window.output_viewer.model() is second.graph_model
     assert window.graphselection is not selection
-    assert window.graphselection.model() is second.graph
+    assert window.graphselection.model() is second.graph_model
     assert window.inspector._current_node is None
     assert window.document_actions.document() is second
     assert second.path is None
@@ -114,7 +114,7 @@ def test_replacement_and_detachment_rebind_all_views_and_selections(
     assert window.inspector.selectionModel() is None
     assert window.output_viewer.selectionModel() is None
     assert second.worker.is_alive()
-    assert first.script.toPlainText() == "def value(): return 'first'"
+    assert first.script_model.toPlainText() == "def value(): return 'first'"
 
 
 def test_actions_and_status_signals_follow_only_current_model(
@@ -152,8 +152,8 @@ def test_graph_requests_follow_replaced_model(
 ) -> None:
     first, second = make_model("first"), make_model("second")
     calls: list[str] = []
-    monkeypatch.setattr(first.graph, "addLinks", lambda links: calls.append("first"))
-    monkeypatch.setattr(second.graph, "addLinks", lambda links: calls.append("second"))
+    monkeypatch.setattr(first.graph_model, "addLinks", lambda links: calls.append("first"))
+    monkeypatch.setattr(second.graph_model, "addLinks", lambda links: calls.append("second"))
     for model in (first, second, None):
         window.setModel(model)
         window.graph_edit.requestLink.emit("source", "out", "target", "value")
@@ -166,9 +166,9 @@ def test_file_actions_round_trip_graph_and_retire_old_worker(
 ) -> None:
     original = make_model("original")
     window.setModel(original)
-    target = original.graph.addNode(OperatorHandle("wrap"))
-    original.graph.setInletData(target, "arg", "fallback", Qt.ItemDataRole.EditRole)
-    original.graph.addLinks([("original", "out", target, "arg")])
+    target = original.graph_model.addNode(OperatorHandle("wrap"))
+    original.graph_model.setInletData(target, "arg", "fallback", Qt.ItemDataRole.EditRole)
+    original.graph_model.addLinks([("original", "out", target, "arg")])
     filename = tmp_path / "project.cook.json"
     dialogs: list[str] = []
 
@@ -186,7 +186,7 @@ def test_file_actions_round_trip_graph_and_retire_old_worker(
     ]
     assert original.path == filename
 
-    original.script.setPlainText("def value(): return 'edited'")
+    original.script_model.setPlainText("def value(): return 'edited'")
     window.document_actions.save_action.trigger()
     assert dialogs == ["save"]
     monkeypatch.setattr(
@@ -197,10 +197,10 @@ def test_file_actions_round_trip_graph_and_retire_old_worker(
     replacement = window.model()
     assert replacement is not None and replacement is not original
     assert not original.worker.is_alive()
-    assert replacement.script.toPlainText() == "def value(): return 'edited'"
-    assert list(replacement.graph.nodes()) == ["original", target]
-    assert list(replacement.graph.links()) == [("original", "out", target, "arg")]
-    assert replacement.graph.nodeData("original", 0) == "value"
+    assert replacement.script_model.toPlainText() == "def value(): return 'edited'"
+    assert list(replacement.graph_model.nodes()) == ["original", target]
+    assert list(replacement.graph_model.links()) == [("original", "out", target, "arg")]
+    assert replacement.graph_model.nodeData("original", 0) == "value"
     assert replacement.path == filename
     assert window.document_actions.document() is replacement
     assert replacement._script_pending
@@ -261,8 +261,8 @@ def test_open_recent_menu_rebinds_the_window_and_retires_the_previous_engine(
     assert restored is not None and restored is not first
     assert restored.path == first.path
     assert not second.worker.is_alive()
-    assert window.script_edit.document() is restored.script
-    assert window.graph_edit._model is restored.graph
+    assert window.script_edit.document() is restored.script_model
+    assert window.graph_edit._model is restored.graph_model
     assert window.document_actions.document() is restored
     assert restored._script_pending
     window.close()

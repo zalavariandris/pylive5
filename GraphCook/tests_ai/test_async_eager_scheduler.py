@@ -64,7 +64,7 @@ async def wait_idle(model: editor.EngineDocument) -> None:
 
 
 async def create_hello(model: editor.EngineDocument) -> NodeName:
-    model.script.setPlainText(SCRIPT)
+    model.script_model.setPlainText(SCRIPT)
     await wait_idle(model)
     node = model.create_node(OperatorHandle("hello"))
     await wait_idle(model)
@@ -73,7 +73,7 @@ async def create_hello(model: editor.EngineDocument) -> NodeName:
 
 
 def result(model: editor.EngineDocument, node: NodeName) -> object:
-    status = model.graph._computed_node_states[model.graph._mapToSource(node)]["status"]
+    status = model.graph_model._computed_node_states[model.graph_model._mapToSource(node)]["status"]
     assert isinstance(status, SucceededStatus)
     return status.value
 
@@ -112,12 +112,12 @@ def test_only_explicit_operator_columns_schedule_execution(
         messages: list[str] = []
         model.graphStatusChanged.connect(lambda message, error: messages.append(message))
 
-        model.graph.nodesDataChanged.emit([node], [], [])
-        model.graph.updateNodeStatus(node, DirtyStatus())
+        model.graph_model.nodesDataChanged.emit([node], [], [])
+        model.graph_model.updateNodeStatus(node, DirtyStatus())
         assert not model._graph_pending
         assert not model._execution_timer.isActive()
 
-        model.graph.nodesDataChanged.emit([node], [0], [])
+        model.graph_model.nodesDataChanged.emit([node], [0], [])
         assert model._graph_pending
         await wait_idle(model)
         assert result(model, node) == "Hello boom!"
@@ -128,7 +128,7 @@ def test_only_explicit_operator_columns_schedule_execution(
 
 def test_closed_model_ignores_late_change_signals(model: editor.EngineDocument) -> None:
     model.close()
-    model.script.setPlainText(SCRIPT)
+    model.script_model.setPlainText(SCRIPT)
     model.request_graph_execution()
     model.close()
     assert not model.worker.is_alive()
@@ -142,7 +142,7 @@ def test_inputs_and_topology_automatically_recompute(
 ) -> None:
     async def scenario() -> None:
         node = await create_hello(model)
-        model.script.setPlainText(SCRIPT + '\ndef source(): return "Linked"\n')
+        model.script_model.setPlainText(SCRIPT + '\ndef source(): return "Linked"\n')
         await wait_idle(model)
         source = model.create_node(OperatorHandle("source"))
         await wait_idle(model)
@@ -150,23 +150,23 @@ def test_inputs_and_topology_automatically_recompute(
 
         messages: list[str] = []
         model.graphStatusChanged.connect(lambda message, error: messages.append(message))
-        model.graph.setInletData(node, "greeting", "First", Qt.ItemDataRole.EditRole)
-        model.graph.setInletData(node, "greeting", "Latest", Qt.ItemDataRole.EditRole)
+        model.graph_model.setInletData(node, "greeting", "First", Qt.ItemDataRole.EditRole)
+        model.graph_model.setInletData(node, "greeting", "Latest", Qt.ItemDataRole.EditRole)
         await wait_idle(model)
         assert result(model, node) == "Latest boom!"
         assert messages.count("Executing graph...") == 1
 
         link = (source, "out", node, "greeting")
-        model.graph.addLinks([link])
+        model.graph_model.addLinks([link])
         await wait_idle(model)
         assert result(model, node) == "Linked boom!"
-        model.graph.removeLinks([link])
+        model.graph_model.removeLinks([link])
         await wait_idle(model)
         assert result(model, node) == "Latest boom!"
 
-        model.graph.removeNodes([source])
+        model.graph_model.removeNodes([source])
         await wait_idle(model)
-        assert list(model.graph.nodes()) == [node]
+        assert list(model.graph_model.nodes()) == [node]
         assert messages.count("Executing graph...") == 4
 
     qt_loop.run_until_complete(scenario())
@@ -185,20 +185,20 @@ def test_busy_graph_discards_obsolete_response_and_reruns(
 
         def record(nodes: list[NodeName], columns: list[int], roles: list[int]) -> None:
             if node in nodes and 1 in columns:
-                status = model.graph._computed_node_states[model.graph._mapToSource(node)]["status"]
+                status = model.graph_model._computed_node_states[model.graph_model._mapToSource(node)]["status"]
                 if isinstance(status, SucceededStatus):
                     published.append(status.value)
 
-        model.graph.nodesDataChanged.connect(record)
+        model.graph_model.nodesDataChanged.connect(record)
         model.graphStatusChanged.connect(lambda message, error: messages.append((message, error)))
         with pause_next_graph(monkeypatch, fail=fail) as (entered, release):
-            model.graph.setInletData(node, "greeting", "Old", Qt.ItemDataRole.EditRole)
+            model.graph_model.setInletData(node, "greeting", "Old", Qt.ItemDataRole.EditRole)
             await wait_until(entered.is_set)
             if change == "input":
-                model.graph.setInletData(node, "greeting", "Latest", Qt.ItemDataRole.EditRole)
+                model.graph_model.setInletData(node, "greeting", "Latest", Qt.ItemDataRole.EditRole)
                 expected = "Latest boom!"
             else:
-                model.script.setPlainText(SCRIPT.replace('f"{greeting} boom!"', '"New script"'))
+                model.script_model.setPlainText(SCRIPT.replace('f"{greeting} boom!"', '"New script"'))
                 expected = "New script"
 
             # Let another timer timeout occur while the first drain is awaiting the worker.
@@ -222,20 +222,20 @@ def test_script_changes_clear_signatures_and_recover(
         node = await create_hello(model)
         messages: list[str] = []
         model.graphStatusChanged.connect(lambda message, error: messages.append(message))
-        model.script.setPlainText(script)
+        model.script_model.setPlainText(script)
         await wait_idle(model)
         assert model.operators.stringList() == []
-        assert model.graph.nodeData(node, 0) == "hello"
-        assert list(model.graph.inlets(node)) == []
+        assert model.graph_model.nodeData(node, 0) == "hello"
+        assert list(model.graph_model.inlets(node)) == []
         if script:
             assert not model._script_valid
             assert messages == []
 
-        model.script.setPlainText(SCRIPT)
+        model.script_model.setPlainText(SCRIPT)
         await wait_idle(model)
         assert model._script_valid
         assert model.operators.stringList() == ["hello"]
-        assert list(model.graph.inlets(node)) == ["greeting"]
+        assert list(model.graph_model.inlets(node)) == ["greeting"]
         assert result(model, node) == "Hello boom!"
 
     qt_loop.run_until_complete(scenario())
@@ -257,7 +257,7 @@ def test_menu_actions_queue_work_while_busy(
         messages: list[str] = []
         model.graphStatusChanged.connect(lambda message, error: messages.append(message))
         with pause_next_graph(monkeypatch) as (entered, release):
-            model.graph.setInletData(node, "greeting", "Busy", Qt.ItemDataRole.EditRole)
+            model.graph_model.setInletData(node, "greeting", "Busy", Qt.ItemDataRole.EditRole)
             await wait_until(entered.is_set)
             action.trigger()
             assert model._graph_pending
