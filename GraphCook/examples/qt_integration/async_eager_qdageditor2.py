@@ -24,6 +24,7 @@ from qtpy.QtCore import QSettings, QStringListModel
 from qtpy.QtCore import Qt
 from qtpy.QtCore import Signal, Slot, SignalInstance
 from qtpy.QtGui import QTextDocument
+<<<<<<< Updated upstream
 from qtpy.QtGui import QCloseEvent
 from qtpy.QtWidgets import QFrame, QGridLayout, QListView, QMenuBar, QSplitter, QStackedLayout, QStackedWidget, QStatusBar, QTabWidget, QVBoxLayout, QWidget
 from qtpy.QtWidgets import QSplitter
@@ -31,6 +32,13 @@ from qtpy.QtWidgets import QMessageBox
 from qtpy.QtGui import QContextMenuEvent
 from qasync import QEventLoop, asyncSlot
 import PySide6QtAds as ads
+=======
+from qtpy.QtGui import QAction, QCloseEvent, QTextCursor
+from qtpy.QtWidgets import QAbstractScrollArea, QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QListView, QMenuBar, QSizePolicy, QSplitter, QStackedLayout, QStackedWidget, QStatusBar, QTabWidget, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QDockWidget, QMainWindow, QSplitter
+from qtpy.QtWidgets import QMenu, QMessageBox, QPlainTextEdit
+
+>>>>>>> Stashed changes
 
 from qdageditor5.core.inspector_roles import InspectorRoles
 from qdageditor5.models.abstract_dag_model import (
@@ -1198,13 +1206,20 @@ class Window(QWidget):
         left_area.addTab(self.script_edit, "Script")
         graph_with_inspector = QWidget()
         grid_layout = QGridLayout()
-        grid_layout.setContentsMargins(0, 0, 0, 0)
+        grid_layout.setContentsMargins(16, 16, 16, 16)
         grid_layout.addWidget(self.graph_edit, 0, 0)
+        inspector_shadow = QGraphicsDropShadowEffect()
+        inspector_shadow.setColor(Qt.GlobalColor.magenta)
+        inspector_shadow.setBlurRadius(0)
+        inspector_shadow.setOffset(-12, 12)
+        self.inspector.setGraphicsEffect(inspector_shadow)
+        self.inspector.setAutoFillBackground(True)
         grid_layout.addWidget(
             self.inspector,
             0, 0,
             alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight
         )
+        self.inspector.raise_()
         graph_with_inspector.setLayout(grid_layout)
         left_area.addTab(graph_with_inspector, "Graph")
         left_area.setCurrentWidget(graph_with_inspector)
@@ -1215,6 +1230,7 @@ class Window(QWidget):
         splitter.addWidget(right_area)
         splitter.setSizes([self.width() // 2, self.width() // 2])
         main_layout = QVBoxLayout()
+        main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setMenuBar(self.menuBar())
         main_layout.addWidget(splitter)
         main_layout.addWidget(self.log_view)

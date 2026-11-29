@@ -205,7 +205,7 @@ class NodeInspectorView(QFrame):
             effect.setColor(Qt.GlobalColor.gray)
             effect.setStrength(0.5)
             effect.setEnabled(False)
-            editor.setGraphicsEffect(effect)
+            # editor.setGraphicsEffect(effect)
             self._editors[inlet_name] = editor
             self._inlets_form.addRow(label, editor)
 
