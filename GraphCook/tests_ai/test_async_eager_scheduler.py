@@ -247,8 +247,8 @@ def test_menu_actions_queue_work_while_busy(
     monkeypatch: pytest.MonkeyPatch, qtbot: QtBot, action_name: str,
 ) -> None:
     # Attach the fixture's model to the real window on the same event loop.
-    window = editor.Window()
-    window.setModel(model)
+    window = editor.DocumentWindow()
+    window.setDocument(model)
     qtbot.addWidget(window)
     action = next(action for action in window.edit_menu.actions() if action.text() == action_name)
 

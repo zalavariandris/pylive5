@@ -58,11 +58,11 @@ def session(tmp_path: Path) -> editor.DocumentSession[editor.EngineDocument]:
 def make_window(
     qtbot: QtBot, qt_loop: QEventLoop,
     session: editor.DocumentSession[editor.EngineDocument],
-) -> Iterator[Callable[[], editor.Window]]:
-    windows: list[editor.Window] = []
+) -> Iterator[Callable[[], editor.DocumentWindow]]:
+    windows: list[editor.DocumentWindow] = []
 
-    def create() -> editor.Window:
-        window = editor.Window(session=session)
+    def create() -> editor.DocumentWindow:
+        window = editor.DocumentWindow(session=session)
         qtbot.addWidget(window)
         windows.append(window)
         return window
@@ -71,8 +71,8 @@ def make_window(
         yield create
     finally:
         for window in windows:
-            document = window.model()
-            window.setModel(None)
+            document = window.document()
+            window.setDocument(None)
             if document is not None:
                 document.close()
             window.close()
@@ -80,7 +80,7 @@ def make_window(
 
 @pytest.mark.parametrize("saved", [False, True], ids=["untitled", "file-bound"])
 def test_close_and_launch_restore_unsaved_content_with_a_fresh_layout(
-    document: editor.EngineDocument, make_window: Callable[[], editor.Window],
+    document: editor.EngineDocument, make_window: Callable[[], editor.DocumentWindow],
     tmp_path: Path, saved: bool, monkeypatch: pytest.MonkeyPatch,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
@@ -92,7 +92,7 @@ def test_close_and_launch_restore_unsaved_content_with_a_fresh_layout(
     document.graph_model.setInletData("source", "number", 7, Qt.ItemDataRole.EditRole)
     expected = json.loads(document.serialize())
     window = make_window()
-    window.setModel(document)
+    window.setDocument(document)
     window.graph_edit.setNodePosition("source", QPointF(12345, 67890))
 
     assert window.close()
@@ -107,7 +107,7 @@ def test_close_and_launch_restore_unsaved_content_with_a_fresh_layout(
         assert not filename.exists()
 
     restored_window = make_window()
-    assert restored_window.model() is None  # Restore only when explicitly called at launch.
+    assert restored_window.document() is None  # Restore only when explicitly called at launch.
     layouts: list[bool] = []
     layout_nodes = restored_window.graph_edit.layout_nodes
 
@@ -118,9 +118,9 @@ def test_close_and_launch_restore_unsaved_content_with_a_fresh_layout(
     monkeypatch.setattr(restored_window.graph_edit, "layout_nodes", layout)
     restored = session.restore()
     assert restored is not None
-    assert restored_window.model() is None
+    assert restored_window.document() is None
     assert not restored._script_pending
-    restored_window.setModel(restored)
+    restored_window.setDocument(restored)
     restored.request_script_execution()
     assert json.loads(restored.serialize()) == expected
     assert restored.path == (filename if saved else None)
@@ -137,7 +137,7 @@ def test_close_and_launch_restore_unsaved_content_with_a_fresh_layout(
 
 @pytest.mark.parametrize("change", ["mtime", "size", "deleted"])
 def test_external_change_while_closed_requires_confirmation_after_restore(
-    document: editor.EngineDocument, make_window: Callable[[], editor.Window],
+    document: editor.EngineDocument, make_window: Callable[[], editor.DocumentWindow],
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
@@ -147,7 +147,7 @@ def test_external_change_while_closed_requires_confirmation_after_restore(
     document.script_model.setPlainText(SCRIPT + "# local edit\n")
     expected = document.serialize()
     window = make_window()
-    window.setModel(document)
+    window.setDocument(document)
     window.close()
 
     stat = filename.stat()
@@ -164,7 +164,7 @@ def test_external_change_while_closed_requires_confirmation_after_restore(
     restored_window = make_window()
     restored = session.restore()
     assert restored is not None
-    restored_window.setModel(restored)
+    restored_window.setDocument(restored)
     assert restored.file_stamp == original_stamp
     with pytest.raises(editor.FileChangedError):
         restored.save()
@@ -219,12 +219,12 @@ def test_open_remembers_the_stamp_and_atomic_failure_preserves_the_file(
 
 @pytest.mark.parametrize("close_anyway", [False, True], ids=["cancel", "close"])
 def test_failed_session_save_can_cancel_closing_without_losing_the_document(
-    document: editor.EngineDocument, make_window: Callable[[], editor.Window],
+    document: editor.EngineDocument, make_window: Callable[[], editor.DocumentWindow],
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close_anyway: bool,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
     window = make_window()
-    window.setModel(document)
+    window.setDocument(document)
     session.save(document)
     session_path = tmp_path / "session.json"
     previous = session_path.read_bytes()
@@ -247,10 +247,10 @@ def test_failed_session_save_can_cancel_closing_without_losing_the_document(
         assert window.close() is close_anyway
     assert session_path.read_bytes() == previous
     if close_anyway:
-        assert window.model() is None
+        assert window.document() is None
         assert not document.worker.is_alive()
     else:
-        assert window.model() is document
+        assert window.document() is document
         assert window.document_actions.document() is document
         assert document.worker.is_alive()
         assert window.close()
@@ -264,7 +264,7 @@ def test_failed_session_save_can_cancel_closing_without_losing_the_document(
     b'{"session_version": 1, "document": {}}',
 ])
 def test_invalid_session_does_not_attach_a_document(
-    make_window: Callable[[], editor.Window], tmp_path: Path, contents: bytes,
+    make_window: Callable[[], editor.DocumentWindow], tmp_path: Path, contents: bytes,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
     session_path = tmp_path / "session.json"
@@ -272,18 +272,18 @@ def test_invalid_session_does_not_attach_a_document(
     window = make_window()
     with pytest.raises((ValueError, KeyError)):
         session.restore()
-    assert window.model() is None
+    assert window.document() is None
     window.close()
     assert session_path.read_bytes() == contents
 
 
 def test_missing_session_leaves_startup_to_create_a_default_document(
-    make_window: Callable[[], editor.Window], tmp_path: Path,
+    make_window: Callable[[], editor.DocumentWindow], tmp_path: Path,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
     window = make_window()
     assert session.restore() is None
-    assert window.model() is None
+    assert window.document() is None
     window.close()
     assert not (tmp_path / "session.json").exists()
 
@@ -313,16 +313,16 @@ def test_session_uses_the_supplied_document_type_without_a_window(
 
 
 def test_closing_saves_the_current_document_after_rebinding(
-    document: editor.EngineDocument, make_window: Callable[[], editor.Window],
+    document: editor.EngineDocument, make_window: Callable[[], editor.DocumentWindow],
     tmp_path: Path, session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
     document.save_as(tmp_path / "original.cook.json")
     session.save(document)
     replacement = editor.EngineDocument(SCRIPT + "# replacement\n", Graph[NodeId, editor._NodeConfig]())
     window = make_window()
-    window.setModel(document)
+    window.setDocument(document)
     try:
-        window.setModel(replacement)
+        window.setDocument(replacement)
         assert window.close()
         assert document.worker.is_alive()  # Rebinding only detached the original.
         assert not replacement.worker.is_alive()

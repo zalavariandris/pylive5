@@ -32,6 +32,8 @@ from qtpy.QtWidgets import (
 )
 
 
+
+
 from qasync import QEventLoop, asyncSlot
 import PySide6QtAds as ads
 
@@ -58,6 +60,7 @@ from myqtx.widgets.displaywidget import DisplayWidget
 from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.logview import LogView
+from myqtx.widgets.console import PythonConsole
 from myqtx.document_model.document_model import (
     DocumentModel,
     DocumentSession,
@@ -685,6 +688,7 @@ class EngineConfig:
             graph=deserialize_graph(data['graph']),
         )
 
+
 def serialize_graph(graph: Graph[NodeId, _NodeConfig]) -> dict[str, Any]:
     serialized: dict[str, Any] = {
         "nodes": {},
@@ -741,8 +745,9 @@ class EngineDocument(DocumentModel):
     graphStatusChanged = Signal(str, bool)
 
     def __init__(self,
-        script: str,
-        graph: Graph[NodeId, _NodeConfig],
+        config: EngineConfig,
+        # script: str,
+        # graph: Graph[NodeId, _NodeConfig],
         parent: QObject|None = None
     ) -> None:
         super().__init__(parent=parent)
@@ -758,11 +763,12 @@ class EngineDocument(DocumentModel):
         self.client = ExecutorClient(self._tasks)
 
         # models
-        self.script_model = QTextDocument(script, self)
+        self._config = config
+        self.script_model = QTextDocument(self._config.script, self)
         self.operators = QStringListModel(self)
 
         self.worker.start()
-        self.graph_model = EagerGraphModel(graph, parent=self)
+        self.graph_model = EagerGraphModel(self._config.graph, parent=self)
 
         # Graph Execution Scheduler
         class Scheduler(QObject):
@@ -958,14 +964,14 @@ class EngineDocument(DocumentModel):
     @classmethod
     def deserialize(cls, contents: bytes) -> Self:
         config = EngineConfig.from_dict(json.loads(contents.decode("utf-8")))
-        return cls(script=config.script, graph=config.graph)
+        return cls(config)
 
     def serialize(self) -> bytes:
         config = EngineConfig(self.script_model.toPlainText(), self.graph_model.toPlainGraph())
         return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
 
 
-class Window(QWidget):
+class DocumentWindow(QWidget):
     def __init__(
         self, *, session: DocumentSession[EngineDocument] | None = None,
         settings: QSettings | None = None,
@@ -1011,15 +1017,16 @@ class Window(QWidget):
 
         # setup logging
         self.log_view = LogView()
+        self.console = PythonConsole()
 
         self.resize(1300, 700)
         self.__simple_layout()
         self._update_model_enabled()
 
-    def model(self) -> EngineDocument | None:
+    def document(self) -> EngineDocument | None:
         return self._engine_model
 
-    def setModel(self, model: EngineDocument | None) -> None:
+    def setDocument(self, model: EngineDocument | None) -> None:
         """Rebind the window without closing the previously attached model."""
         if model is self._engine_model:
             return
@@ -1037,6 +1044,7 @@ class Window(QWidget):
         self.document_actions.setDocument(model)
         self.statusbar.clearMessage()
         self.statusbar.setStyleSheet("")
+        self.console.reset({"engine": model._config} if model is not None else None)
 
         self.script_edit.setDocument(model.script_model if model is not None else self._empty_script)
         self.operators_view.setModel(model.operators if model is not None else None)
@@ -1100,7 +1108,7 @@ class Window(QWidget):
     @Slot(object)
     def _open_document(self, document: EngineDocument) -> None:
         previous = self._engine_model
-        self.setModel(document)
+        self.setDocument(document)
         if previous is not None:
             previous.close()
         document.request_script_execution()
@@ -1188,18 +1196,26 @@ class Window(QWidget):
         main_layout = QVBoxLayout()
         self.setLayout(main_layout)
         main_layout.setMenuBar(self.menuBar())
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(gap)
+
+        vertical_splitter = QSplitter(Qt.Orientation.Vertical)
+        main_layout.addWidget(vertical_splitter)
+
+        vertical_splitter.setContentsMargins(0, 0, 0, 0)
+        vertical_splitter.setHandleWidth(gap)
+
+        bottom_area = QTabWidget()
+        bottom_area.addTab(self.console, "Console")
+        bottom_area.addTab(self.log_view, "Log")
 
         # Simple Layout
-        horizontal_splitter = QSplitter()
+        horizontal_splitter = QSplitter(Qt.Orientation.Horizontal)
         horizontal_splitter.setHandleWidth(gap)
         left_area = QTabWidget()
         right_area = QTabWidget()
         horizontal_splitter.addWidget(left_area)
         horizontal_splitter.addWidget(right_area)
-        main_layout.addWidget(horizontal_splitter)
-        main_layout.addWidget(self.log_view)
+        vertical_splitter.addWidget(horizontal_splitter)
+        vertical_splitter.addWidget(bottom_area)
 
         left_area.addTab(self.script_edit, "Script")
    
@@ -1261,27 +1277,40 @@ class Window(QWidget):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-        self.setModel(None)
+        self.setDocument(None)
         if model is not None:
             model.close()
         self.log_view.setLogger(None)
         event.accept()
 
 
+
 if __name__ == "__main__":
     import sys
     from qtpy.QtWidgets import QApplication
 
+    config = EngineConfig(dedent("""\
+        def the_name():
+            return "Mása"
+
+        def the_greeting():
+            return "Hey!"
+
+        def hello_world(name:str, greeting:str="Hello"):
+            return f"{greeting}, {name}!"
+        """),
+        Graph[NodeId, _NodeConfig]()
+    )
+
     app = QApplication(sys.argv)
-    loop = QEventLoop(app)
-    asyncio.set_event_loop(loop)
+
 
     settings = QSettings(
         QSettings.Format.IniFormat, QSettings.Scope.UserScope, "BABLab", "GraphCook",
     )
     session_path = Path(settings.fileName()).with_name("async_eager_qdageditor2.session.json")
     session = DocumentSession(EngineDocument, session_path)
-    window = Window(session=session, settings=settings)
+    
     document = None
     try:
         document = session.restore()
@@ -1289,21 +1318,14 @@ if __name__ == "__main__":
         print(f"Failed to restore session: {error}", file=sys.stderr)
 
     if document is None:
-        document = EngineDocument(
-            dedent("""\
-                def the_name():
-                    return "Mása"
 
-                def the_greeting():
-                    return "Hey!"
+        document = EngineDocument(config)
 
-                def hello_world(name:str, greeting:str="Hello"):
-                    return f"{greeting}, {name}!"
-            """),
-            Graph[NodeId, _NodeConfig](),
-        )
-
-    window.setModel(document)
+    loop = QEventLoop(app)
+    asyncio.set_event_loop(loop)
+    window = DocumentWindow(session=session, settings=settings)
+    window.setWindowTitle("GraphCook")
+    window.setDocument(document)
     document.request_script_execution()
 
     window.show()
@@ -1315,6 +1337,3 @@ if __name__ == "__main__":
         finally:
             window.close()
             document.close()
-
-
-

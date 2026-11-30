@@ -49,14 +49,14 @@ def make_model(qt_loop: QEventLoop) -> Iterator[Callable[[str], editor.EngineDoc
 
 
 @pytest.fixture
-def window(qtbot: QtBot, qt_loop: QEventLoop) -> editor.Window:
-    window = editor.Window()
+def window(qtbot: QtBot, qt_loop: QEventLoop) -> editor.DocumentWindow:
+    window = editor.DocumentWindow()
     qtbot.addWidget(window)
     return window
 
 
-def test_window_without_model_has_no_active_document_actions(window: editor.Window) -> None:
-    assert window.model() is None
+def test_window_without_model_has_no_active_document_actions(window: editor.DocumentWindow) -> None:
+    assert window.document() is None
     assert window.graphselection is None
     assert not window.script_edit.isEnabled()
     for action in (
@@ -72,11 +72,11 @@ def test_window_without_model_has_no_active_document_actions(window: editor.Wind
 
 
 def test_replacement_and_detachment_rebind_all_views_and_selections(
-    window: editor.Window, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     tmp_path: Path,
 ) -> None:
     first, second = make_model("first"), make_model("second")
-    window.setModel(first)
+    window.setDocument(first)
     selection = window.graphselection
     assert selection is not None
     assert window.inspector.selectionModel() is selection
@@ -86,7 +86,7 @@ def test_replacement_and_detachment_rebind_all_views_and_selections(
     assert window.inspector._current_node == "first"
     first.save_as(tmp_path / "first.cook.json")
 
-    window.setModel(second)
+    window.setDocument(second)
     assert window.script_edit.document() is second.script_model
     assert window.operators_view.model() is second.operators
     assert window.graph_edit._model is second.graph_model
@@ -102,7 +102,7 @@ def test_replacement_and_detachment_rebind_all_views_and_selections(
 
     window.graphselection.selectNode("second")
     assert window.inspector._current_node == "second"
-    window.setModel(None)
+    window.setDocument(None)
     assert window.script_edit.document() is window._empty_script
     assert window.script_edit.toPlainText() == ""
     assert window.operators_view.model() is None
@@ -118,27 +118,27 @@ def test_replacement_and_detachment_rebind_all_views_and_selections(
 
 
 def test_actions_and_status_signals_follow_only_current_model(
-    window: editor.Window, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first, second = make_model("first"), make_model("second")
     calls: list[str] = []
     monkeypatch.setattr(first, "request_script_execution", lambda *_: calls.append("first"))
     monkeypatch.setattr(second, "request_script_execution", lambda *_: calls.append("second"))
-    window.setModel(first)
+    window.setDocument(first)
     # Attaching the syntax highlighter also produces document notifications.
     calls.clear()
     window._execute_script_action.trigger()
     assert calls == ["first"]
-    window.setModel(second)
-    window.setModel(second)
+    window.setDocument(second)
+    window.setDocument(second)
     calls.clear()
     window._execute_script_action.trigger()
     assert calls == ["second"]
     second.graphStatusChanged.emit("current status", False)
     first.graphStatusChanged.emit("stale status", True)
     assert window.statusBar().currentMessage() == "current status"
-    window.setModel(None)
+    window.setDocument(None)
     calls.clear()
     second.scriptStatusChanged.emit("detached status", True)
     window._execute_script_action.trigger()
@@ -147,7 +147,7 @@ def test_actions_and_status_signals_follow_only_current_model(
 
 
 def test_graph_requests_follow_replaced_model(
-    window: editor.Window, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first, second = make_model("first"), make_model("second")
@@ -155,17 +155,17 @@ def test_graph_requests_follow_replaced_model(
     monkeypatch.setattr(first.graph_model, "addLinks", lambda links: calls.append("first"))
     monkeypatch.setattr(second.graph_model, "addLinks", lambda links: calls.append("second"))
     for model in (first, second, None):
-        window.setModel(model)
+        window.setDocument(model)
         window.graph_edit.requestLink.emit("source", "out", "target", "value")
     assert calls == ["first", "second"]
 
 
 def test_file_actions_round_trip_graph_and_retire_old_worker(
-    window: editor.Window, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     original = make_model("original")
-    window.setModel(original)
+    window.setDocument(original)
     target = original.graph_model.addNode(OperatorHandle("wrap"))
     original.graph_model.setInletData(target, "arg", "fallback", Qt.ItemDataRole.EditRole)
     original.graph_model.addLinks([("original", "out", target, "arg")])
@@ -194,7 +194,7 @@ def test_file_actions_round_trip_graph_and_retire_old_worker(
     )
     file_menu = window.menuBar().actions()[0].menu()
     file_menu.actions()[0].trigger()
-    replacement = window.model()
+    replacement = window.document()
     assert replacement is not None and replacement is not original
     assert not original.worker.is_alive()
     assert replacement.script_model.toPlainText() == "def value(): return 'edited'"
@@ -210,11 +210,11 @@ def test_file_actions_round_trip_graph_and_retire_old_worker(
 
 @pytest.mark.parametrize("contents", ["invalid JSON", '{"script": "", "graph": {}}'])
 def test_failed_open_keeps_current_document_and_filename(
-    window: editor.Window, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, contents: str,
 ) -> None:
     model = make_model("current")
-    window.setModel(model)
+    window.setDocument(model)
     model.save_as(tmp_path / "current.cook.json")
     broken = tmp_path / "broken.cook.json"
     broken.write_text(contents, encoding="utf-8")
@@ -222,7 +222,7 @@ def test_failed_open_keeps_current_document_and_filename(
         editor.QFileDialog, "getOpenFileName", lambda *args: (str(broken), ""),
     )
     window.document_actions.open()
-    assert window.model() is model
+    assert window.document() is model
     assert model.path == tmp_path / "current.cook.json"
     assert window.document_actions.document() is model
     assert model.worker.is_alive()
@@ -230,34 +230,34 @@ def test_failed_open_keeps_current_document_and_filename(
 
 
 def test_cancelled_save_as_preserves_filename(
-    window: editor.Window, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     model = make_model("current")
     model.save_as(tmp_path / "current.cook.json")
-    window.setModel(model)
+    window.setDocument(model)
     monkeypatch.setattr(editor.QFileDialog, "getSaveFileName", lambda *args: ("", ""))
     window.document_actions.save_as_action.trigger()
     assert model.path == tmp_path / "current.cook.json"
 
 
 def test_open_recent_menu_rebinds_the_window_and_retires_the_previous_engine(
-    window: editor.Window, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     tmp_path: Path,
 ) -> None:
     first = make_model("first")
     first.save_as(tmp_path / "first.cook.json")
-    window.setModel(first)
+    window.setDocument(first)
     assert window.document_actions.save()
     second = make_model("second")
-    window.setModel(second)
+    window.setDocument(second)
 
     recent_menu = window.document_actions.open_recent_menu
     file_menu = window.menuBar().actions()[0].menu()
     assert recent_menu in [action.menu() for action in file_menu.actions()]
     recent_menu.aboutToShow.emit()
     recent_menu.actions()[0].trigger()
-    restored = window.model()
+    restored = window.document()
     assert restored is not None and restored is not first
     assert restored.path == first.path
     assert not second.worker.is_alive()
