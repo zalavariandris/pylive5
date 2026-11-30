@@ -16,7 +16,7 @@ from typing import Callable, TextIO
 class _TeeStream:
     def __init__(self, original: TextIO | None, send_message: Callable[[str], None]) -> None:
         self._original = original            # None under pythonw
-        self._send_message = send_message
+        self._send_message: Callable[[str], None] | None = send_message
         self._buffer = ""
         self._lock = threading.Lock()
 
@@ -26,8 +26,9 @@ class _TeeStream:
         with self._lock:
             self._buffer += text
             *lines, self._buffer = self._buffer.split("\n")
-        for line in lines:
-            self._send_message(line)
+            if self._send_message is not None:
+                for line in lines:
+                    self._send_message(line)
         return len(text)
 
     def flush(self) -> None:
@@ -35,8 +36,14 @@ class _TeeStream:
             self._original.flush()
         with self._lock:
             tail, self._buffer = self._buffer, ""
-        if tail:
-            self._send_message(tail)
+            if tail and self._send_message is not None:
+                self._send_message(tail)
+
+    def detach(self) -> None:
+        """Keep forwarding output without calling a deleted widget."""
+        with self._lock:
+            self._send_message = None
+            self._buffer = ""
 
     def isatty(self) -> bool:
         return self._original is not None and self._original.isatty()
@@ -65,14 +72,27 @@ class LogView(QWidget):
 
         if logger is None:
             self.__original_stdout, self.__original_stderr = sys.stdout, sys.stderr
-            sys.stdout = _TeeStream(
+            stdout = _TeeStream(
                 self.__original_stdout,
                 lambda text: self.log_widget.log_message.emit(text, logging.INFO),
             )
-            sys.stderr = _TeeStream(
+            stderr = _TeeStream(
                 self.__original_stderr,
                 lambda text: self.log_widget.log_message.emit(text, logging.ERROR),
             )
+            sys.stdout, sys.stderr = stdout, stderr
+
+            def restore_streams() -> None:
+                # Another view may already wrap these streams. Detaching also
+                # makes such nested redirects safe when views close out of order.
+                stdout.detach()
+                stderr.detach()
+                if sys.stdout is stdout:
+                    sys.stdout = stdout._original
+                if sys.stderr is stderr:
+                    sys.stderr = stderr._original
+
+            self.destroyed.connect(restore_streams)
         else:
             self._logger = logger
             self._logger.addHandler(FXOutputLogHandler(self.log_widget))

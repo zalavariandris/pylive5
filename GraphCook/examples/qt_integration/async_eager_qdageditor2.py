@@ -16,19 +16,16 @@ import logging
 
 from unique_names_generator import get_random_name
 
-from pathlib import Path
-
-
 from qtpy.QtCore import (
-    QAbstractItemModel, QPointF, QSize, QTimer, Qt, QObject, QSettings, 
+    QAbstractItemModel, QPointF, QTimer, Qt, QObject, QSettings,
     QStringListModel, Signal, Slot, SignalInstance
 )
 from qtpy.QtGui import (
-    QColor, QTextDocument, QCloseEvent, QContextMenuEvent
+    QColor, QTextDocument, QContextMenuEvent
 )
 from qtpy.QtWidgets import (
-    QFileDialog, QFrame, QGridLayout, QListView, QMenuBar, QStackedLayout, QStackedWidget, 
-    QStatusBar, QTabWidget, QVBoxLayout, QWidget, QSplitter,QMessageBox
+    QFrame, QGridLayout, QListView, QStackedLayout, QStackedWidget,
+    QStatusBar, QTabWidget, QVBoxLayout, QWidget, QSplitter
 )
 
 
@@ -63,9 +60,8 @@ from myqtx.logview import LogView
 from myqtx.widgets.console import PythonConsole
 from myqtx.document_model.document_model import (
     DocumentModel,
-    FileChangedError,
-    # DocumentSession,
-    # DocumentActions
+    DocumentView,
+    DocumentWindow,
 )
 from QtScriptEditorAdvanced import ScriptEditAdvanced
 
@@ -948,7 +944,7 @@ class EagerEngineModel(DocumentModel):
         return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
 
 
-class EagerEngineView(QWidget):
+class EagerEngineView(DocumentView):
     def __init__(self) -> None:
         super().__init__()
 
@@ -989,6 +985,11 @@ class EagerEngineView(QWidget):
     def model(self) -> EagerEngineModel | None:
         return self._engine_model
 
+    def document(self) -> EagerEngineModel:
+        if self._engine_model is None:
+            raise RuntimeError("No document is attached")
+        return self._engine_model
+
     def setModel(self, model: EagerEngineModel | None) -> None:
         """Rebind the window without closing the previously attached model."""
         if model is self._engine_model:
@@ -1015,10 +1016,6 @@ class EagerEngineView(QWidget):
         self.graph_edit.setModel(graph)
         self.graph_edit.inspector.setModel(graph)
         self.output_viewer.setModel(graph)
-
-        if model is None:
-            self._execute_script_action.setEnabled(False)
-            self._execute_graph_action.setEnabled(False)
 
         if model is not None:
             # Replace the views' automatic selections with one shared selection.
@@ -1191,237 +1188,51 @@ class EagerEngineView(QWidget):
         )
         status_bar.showMessage(message)
 
-    def closeEvent(self, event: QCloseEvent) -> None:
-        if self._engine_model is not None:
-            self._engine_model.close()
-        super().closeEvent(event)
 
+class MainWindow(DocumentWindow):
+    document_type = EagerEngineModel
+    file_filter = "GraphCook documents (*.cook.json)"
 
-class MainWindow(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._layout = QVBoxLayout(self)
+    def createDocumentView(self, document: DocumentModel) -> EagerEngineView:
+        if not isinstance(document, EagerEngineModel):
+            raise TypeError("Expected EagerEngineModel")
 
-        self._current_document_view: EagerEngineView | None = None
-        settings = QSettings(
-            QSettings.Format.IniFormat, QSettings.Scope.UserScope, "BABLab", "GraphCook",
-        )
-        session_path = Path(settings.fileName()).with_name("async_eager_qdageditor3.session.json")
-        self._recent_files: list[str] = (
-            settings.value("recentFiles", [], type=list)[:5]
-            if settings is not None else []
-        )
-
-        # main menubar
-        self._menubar: QMenuBar | None = None
-        self._menubar = self.menuBar()
-
-        
-
-    def menuBar(self) -> QMenuBar:
-        if self._menubar is None:
-            self._menubar = QMenuBar(self)
-            file_menu = self._menubar.addMenu("File")
-            new_action = file_menu.addAction("New", "Ctrl+N")
-            new_action.triggered.connect(self.newDocument)
-            file_menu.addSeparator()
-            open_action = file_menu.addAction("Open...", "Ctrl+O")
-            open_recent_menu = file_menu.addMenu("Open Recent")
-            file_menu.addSeparator()
-            save_action = file_menu.addAction("Save", "Ctrl+S")
-            save_action.triggered.connect(self.saveDocument)
-            save_as_action = file_menu.addAction("Save As", "Ctrl+Shift+S")
-            save_as_action.triggered.connect(self.saveDocumentAs)
-            file_menu.addSeparator()
-            close_action = file_menu.addAction("Close", "Ctrl+W")
-            close_action.triggered.connect(self.closeDocument)
-            open_action.triggered.connect(self.openDocument)
-
-            # self.edit_menu = self._menubar.addMenu("Edit")
-            # self._execute_script_action = self.edit_menu.addAction("execute script")
-            # self._execute_graph_action = self.edit_menu.addAction("execute graph")
-        return self._menubar
-
-    def sizeHint(self) -> QSize:
-        return QSize(800, 600)
-
-    def newDocument(self) -> None:
-        if self._current_document_view is not None:
-            self.closeDocument()
-
-        # document factory        
-        new_view = EagerEngineView()
-        new_document = EagerEngineModel()
-        new_view.setModel(new_document)
-
-        self._layout.addWidget(new_view)
-        self._current_document_view = new_view
-
-    def closeDocument(self) -> None:
-        if self._current_document_view is not None:
-            self._current_document_view.close()
-            self._layout.removeWidget(self._current_document_view)
-            self._current_document_view.deleteLater()
-            self._current_document_view = None
-
-    def saveDocument(self) -> None:
-        view = self._current_document_view
-        if view is None:
-            return
-        
-        model = view.model()
-        if model is None:
-            return
-        
-        if model.path is None:
-            self.saveDocumentAs()
-            return
-
+        view = EagerEngineView()
         try:
-            try:
-                model.save()
-            except FileChangedError as error:
-                answer = QMessageBox.question(
-                    self,
-                    "File changed externally",
-                    f"{error}\n\nOverwrite it with this document?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
-                )
-                if (
-                    answer != QMessageBox.StandardButton.Yes
-                    or self._current_document_view is not view
-                    or view.model() is not model
-                ):
-                    return
-                model.save(force=True)
-        except Exception as error:
-            QMessageBox.warning(self, "Could not save document", str(error))
+            view.setModel(document)
+            document.request_script_execution()
+        except Exception:
+            self.destroyDocumentView(view)
+            raise
+        return view
 
-    def saveDocumentAs(self) -> None:
-        view = self._current_document_view
-        if view is None:
-            return
-        model = view.model()
-        if model is None:
-            return
-
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Save Document As",
-            str(model.path) if model.path is not None else "",
-            "JSON Files (*.cook.json)",
-        )
-        if (
-            not path
-            or self._current_document_view is not view
-            or view.model() is not model
-        ):
-            return
-
-        try:
-            # The file dialog confirms replacement of an existing file.
-            model.save_as(path, force=True)
-        except Exception as error:
-            QMessageBox.warning(self, "Could not save document", str(error))
-
-    def openDocument(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Open Document", "", "JSON Files (*.cook.json)"
-        )
-        if path:
-            if self._current_document_view is not None:
-                self.closeDocument()
-            new_view = EagerEngineView()
-            new_document = EagerEngineModel.open(path)
-            new_view.setModel(new_document)
-
-            self._layout.addWidget(new_view)
-            self._current_document_view = new_view
-    
-    def _rememberFile(self, path: Path|None) -> None:
-        if path is None:
-            return
-
-        filename = str(path.resolve())
-        path_key = os.path.normcase(filename)
-
-
-    def closeEvent(self, event: QCloseEvent) -> None:
-        self.closeDocument()
-        event.accept()
-        # model = self._engine_model
-        # try:
-        #     if self._session is not None and model is not None:
-        #         self._session.save(model)
-        # except Exception as error:
-        #     answer = QMessageBox.question(
-        #         self, "Session could not be saved",
-        #         f"{error}\n\nClose without saving the session?",
-        #         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        #         QMessageBox.StandardButton.No,
-        #     )
-        #     if answer != QMessageBox.StandardButton.Yes:
-        #         event.ignore()
-        #         return
-        # self.setModel(None)
-        # if model is not None:
-        #     model.close()
-        # self.log_view.setLogger(None)
-        # event.accept()
+    def destroyDocumentView(self, view: DocumentView) -> None:
+        if isinstance(view, EagerEngineView):
+            view.setModel(None)
+        super().destroyDocumentView(view)
 
 
 if __name__ == "__main__":
     import sys
     from qtpy.QtWidgets import QApplication
 
-    # config = EngineConfig(dedent("""\
-    #     def the_name():
-    #         return "Mása"
-
-    #     def the_greeting():
-    #         return "Hey!"
-
-    #     def hello_world(name:str, greeting:str="Hello"):
-    #         return f"{greeting}, {name}!"
-    #     """),
-    #     Graph[NodeId, _NodeConfig]()
-    # )
-
     app = QApplication(sys.argv)
-    window = MainWindow()
-    window.show()
-
-
-    # settings = QSettings(
-    #     QSettings.Format.IniFormat, QSettings.Scope.UserScope, "BABLab", "GraphCook",
-    # )
-    # session_path = Path(settings.fileName()).with_name("async_eager_qdageditor2.session.json")
-    # session = DocumentSession(EagerEngineModel, session_path)
-    
-    # document = None
-    # try:
-    #     document = session.restore()
-    # except Exception as error:
-    #     print(f"Failed to restore session: {error}", file=sys.stderr)
-
-    # if document is None:
-    #     document = EagerEngineModel(config)
-
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
-    # window = EagerEngineView()
 
+    settings = QSettings(
+        QSettings.Format.IniFormat,
+        QSettings.Scope.UserScope,
+        "BABLab",
+        "GraphCook",
+    )
+    window = MainWindow(settings=settings)
     window.setWindowTitle("GraphCook")
-    # window.setModel(document)
-    # document.request_script_execution()
-
+    window.restoreSession()
     window.show()
-    # window.graph_edit.centerNodes()
-    # loop.call_soon(editor.submit_execute_script)
+
     with loop:
         try:
             loop.run_forever()
         finally:
             window.close()
-            # document.close()

@@ -1,63 +1,19 @@
+"""Documents, their views, and a reusable single-document window.
+
+Subclass DocumentModel for content, DocumentView for presentation, and
+DocumentWindow to supply document_type and createDocumentView(). The caller
+supplies QSettings and calls restoreSession() after constructing the window.
 """
-Usage:
 
-class MyDocument(DocumentModel):
-    def __init__(self, text: str = "") -> None:
-        super().__init__()
-        self.text = text
-
-    def serialize(self) -> bytes:
-        return json.dumps({"text": self.text}).encode("utf-8")  # JSON, for DocumentSession
-
-    @classmethod
-    def deserialize(cls, contents: bytes) -> Self:
-        return cls(json.loads(contents)["text"])
-
-
-class MyWindow(QWidget):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent=parent)
-
-        # actions
-        self.file_actions = DocumentActions(MyDocument, self)
-        self.file_actions.documentOpened.connect(self.set_document)
-        self.file_actions.errorOccurred.connect(print)
-        self.addActions([
-            self.file_actions.open_action,
-            self.file_actions.save_action,
-            self.file_actions.save_as_action,
-        ])
-        self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
-
-        # session
-        self.session = DocumentSession(MyDocument, "session.json")
-        self.set_document(self.session.restore() or MyDocument())
-
-    def set_document(self, document: MyDocument) -> None:
-        self.document = document
-        self.file_actions.setDocument(document)
-        # update your widgets from the document here
-
-    def closeEvent(self, event: QCloseEvent) -> None:
-        self.session.save(self.document)
-        super().closeEvent(event)
-
-"""
 from dataclasses import dataclass
 import os
-from tempfile import NamedTemporaryFile
-import json
-from qtpy.QtCore import QObject
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Self
 
-from qtpy.QtCore import QObject
-from qtpy.QtCore import QSettings
-from qtpy.QtCore import Signal, Slot
-from qtpy.QtGui import QAction
-from qtpy.QtWidgets import QFileDialog, QWidget
-
-from qtpy.QtWidgets import QMenu, QMessageBox
+from qtpy.QtCore import QByteArray, QObject, QSettings, QSize
+from qtpy.QtGui import QCloseEvent
+from qtpy.QtWidgets import QFileDialog, QMenuBar, QMessageBox, QVBoxLayout, QWidget
 
 
 class FileChangedError(RuntimeError):
@@ -95,6 +51,8 @@ def write_bytes_atomic(path: Path, contents: bytes) -> FileStamp:
 
 
 class DocumentModel(QObject):
+    """Content and file identity, independent of the widgets displaying it."""
+
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._path: Path | None = None
@@ -124,177 +82,242 @@ class DocumentModel(QObject):
         return document
 
     def save(self, *, force: bool = False) -> None:
-        """raises value error if the document has no path."""
         if self._path is None:
             raise ValueError("Document has no path; use save_as() first.")
-
         self.save_as(self._path, force=force)
 
     def save_as(self, path: str | Path, *, force: bool = False) -> None:
-        """Write the document, requiring force if the file's stamp has changed.
+        """Write atomically, checking the last file stamp unless forced.
 
-        Compare stamps before writing. This does not lock the file
-        against concurrent writers. Update the path and baseline only on success.
+        The stamp check does not lock out concurrent writers. The file binding
+        changes only after a successful write.
         """
         path = Path(path).resolve()
         contents = self.serialize()
         if not force:
             try:
                 current_stamp = FileStamp.from_stat(path.stat())
-            except:
+            except FileNotFoundError:
                 current_stamp = None
             expected_stamp = self._file_stamp if path == self._path else None
             if current_stamp != expected_stamp:
-                raise FileChangedError(
-                    f"The file '{path}' has changed externally."
-                )
-        written_stamp = write_bytes_atomic(path, contents)
-        self.restore_file_binding(path, written_stamp)
+                raise FileChangedError(f"The file '{path}' has changed externally.")
+        stamp = write_bytes_atomic(path, contents)
+        self.restore_file_binding(path, stamp)
 
     def serialize(self) -> bytes:
-        """Encode this document's content."""
         raise NotImplementedError
 
     @classmethod
     def deserialize(cls, contents: bytes) -> Self:
-        """Decode content and construct a new document."""
+        raise NotImplementedError
+
+    def close(self) -> None:
+        """Release resources. Overrides must allow repeated calls."""
+
+
+class DocumentView(QWidget):
+    """A widget bound to a document before it is added to a window.
+
+    Closing a view must not close its document. The window coordinates document
+    cleanup, allowing the view to be used independently or with other views.
+    """
+
+    def document(self) -> DocumentModel:
         raise NotImplementedError
 
 
-class DocumentSession[DocumentT: DocumentModel]:
-    """Store a JSON document and its file binding between app launches."""
+class DocumentWindow(QWidget):
+    """File actions and session persistence for one active document view.
 
-    def __init__(self, document_type: type[DocumentT], path: str | Path) -> None:
-        self._document_type = document_type
-        self._path = Path(path)
-
-    def save(self, document: DocumentT) -> None:
-        stamp = document.file_stamp
-        session = {
-            "session_version": 1,
-            "document": json.loads(document.serialize()),
-            "file_path": str(document.path) if document.path is not None else None,
-            "file_stamp": {
-                "mtime_ns": stamp.st_mtime_ns,
-                "size": stamp.st_size,
-            } if stamp is not None else None,
-        }
-        contents = json.dumps(session, indent=2, ensure_ascii=False).encode("utf-8")
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        write_bytes_atomic(self._path, contents)
-
-    def restore(self) -> DocumentT | None:
-        """Return the saved document, or None if no session file exists."""
-        try:
-            contents = self._path.read_bytes()
-        except FileNotFoundError:
-            return None
-
-        session = json.loads(contents)
-        if (
-            not isinstance(session, dict)
-            or type(session.get("session_version")) is not int
-            or session["session_version"] != 1
-        ):
-            raise ValueError("Unsupported session format.")
-        file_path = session.get("file_path")
-        if file_path is not None and (not isinstance(file_path, str) or not file_path):
-            raise ValueError("Invalid session document path.")
-        path = Path(file_path).resolve() if file_path is not None else None
-
-        stamp_data = session.get("file_stamp")
-        stamp = None
-        if stamp_data is not None:
-            if (
-                path is None or not isinstance(stamp_data, dict)
-                or type(stamp_data.get("mtime_ns")) is not int
-                or type(stamp_data.get("size")) is not int
-                or stamp_data["size"] < 0
-            ):
-                raise ValueError("Invalid session file stamp.")
-            stamp = FileStamp(stamp_data["mtime_ns"], stamp_data["size"])
-
-        document = self._document_type.deserialize(
-            json.dumps(session["document"]).encode("utf-8"),
-        )
-        document.restore_file_binding(path, stamp)
-        return document
-
-
-class DocumentActions(QObject):
-    """File actions for a document, with dialogs parented to the host widget.
-
-    The host handles documentOpened to display the new document and retire the
-    previous one. Binding a document here does not close or take ownership of it.
-    Optional application settings persist the five most recently opened/saved files.
+    Subclasses supply a default-constructible document_type and a view factory.
+    New/Open replace the active document; explicit Close discards it. This class
+    does not implement dirty tracking or Save/Discard/Cancel prompts.
     """
 
-    documentOpened = Signal(object)  # DocumentModel
-    documentSaved = Signal(object)  # DocumentModel
-    errorOccurred = Signal(str)
+    document_type: type[DocumentModel]
+    file_filter: str = "All files (*)"
 
     def __init__(
-        self,
-        document_type: type[DocumentModel],
-        parent: QWidget | None = None,
-        *,
-        file_filter: str = "All Files (*)",
-        settings: QSettings | None = None,
+        self, *, settings: QSettings, parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._document_type = document_type
-        self._dialog_parent = parent
-        self._file_filter = file_filter
         self._settings = settings
-        self._recent_files: list[str] = (
-            settings.value("recentFiles", [], type=list)[:5]
-            if settings is not None else []
-        )
-        self._document: DocumentModel | None = None
+        self._current_document_view: DocumentView | None = None
+        self._closed = False
+        self._recent_files: list[str] = settings.value("recentFiles", [], type=list)[:5]
 
-        self.open_action = QAction("Open...", self)
-        self.open_recent_menu = QMenu("Open Recent", parent)
-        self.open_recent_menu.aboutToShow.connect(self._populate_recent_files_menu)
-        self._populate_recent_files_menu()
-        self.save_action = QAction("Save", self)
-        self.save_as_action = QAction("Save As...", self)
-        self.open_action.triggered.connect(self.open)
-        self.save_action.triggered.connect(self.save)
-        self.save_as_action.triggered.connect(self.save_as)
-        self.setDocument(None)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._menubar: QMenuBar | None = None
+        self._layout.setMenuBar(self.menuBar())
 
-    def document(self) -> DocumentModel | None:
-        return self._document
+    def createDocumentView(self, document: DocumentModel) -> DocumentView:
+        """Return a view bound to document; clean up partial widgets on failure."""
+        raise NotImplementedError
 
-    def setDocument(self, document: DocumentModel | None) -> None:
-        if document is not None and not isinstance(document, self._document_type):
-            raise TypeError(f"Expected {self._document_type.__name__} or None")
-        self._document = document
-        self.save_action.setEnabled(document is not None)
-        self.save_as_action.setEnabled(document is not None)
+    def destroyDocumentView(self, view: DocumentView) -> None:
+        """Release view resources without closing its document.
 
-    @Slot()
-    def open(self) -> bool:
-        filename, _ = QFileDialog.getOpenFileName(
-            self._dialog_parent, "Open", "", self._file_filter,
-        )
-        if not filename:
-            return False
-        return self.open_file(filename)
+        Overrides can detach bindings, then call super() to schedule deletion.
+        """
+        view.deleteLater()
 
-    def open_file(self, path: str | Path) -> bool:
-        """Open a chosen path through the same flow as the file dialog."""
+    def activeDocument(self) -> DocumentModel | None:
+        view = self._current_document_view
+        return view.document() if view is not None else None
+
+    def menuBar(self) -> QMenuBar:
+        if self._menubar is None:
+            self._menubar = QMenuBar(self)
+            file_menu = self._menubar.addMenu("File")
+            file_menu.addAction("New", "Ctrl+N").triggered.connect(self.newDocument)
+            file_menu.addSeparator()
+            file_menu.addAction("Open...", "Ctrl+O").triggered.connect(
+                lambda: self.openDocument()
+            )
+            self._open_recent_menu = file_menu.addMenu("Open Recent")
+            self._open_recent_menu.aboutToShow.connect(self.__populate_recent_files_menu)
+            self.__populate_recent_files_menu()
+            file_menu.addSeparator()
+            file_menu.addAction("Save", "Ctrl+S").triggered.connect(self.saveDocument)
+            file_menu.addAction("Save As", "Ctrl+Shift+S").triggered.connect(
+                self.saveDocumentAs
+            )
+            file_menu.addSeparator()
+            file_menu.addAction("Close", "Ctrl+W").triggered.connect(self.closeDocument)
+        return self._menubar
+
+    def sizeHint(self) -> QSize:
+        return QSize(800, 600)
+
+    def newDocument(self) -> bool:
+        document: DocumentModel | None = None
         try:
-            document = self._document_type.open(path)
-        except Exception as exc:
-            self.errorOccurred.emit(f"Could not open file: {exc}")
+            document = self.document_type()
+            view = self.createDocumentView(document)
+        except Exception as error:
+            if document is not None:
+                document.close()
+                document.deleteLater()
+            QMessageBox.warning(self, "Could not create document", str(error))
             return False
-        self.setDocument(document)
-        self._remember_file(document.path)
-        self.documentOpened.emit(document)
+
+        if not self.closeDocument():
+            self.destroyDocumentView(view)
+            document.close()
+            document.deleteLater()
+            return False
+
+        document.setParent(self)
+        self._layout.addWidget(view)
+        self._current_document_view = view
+        self._closed = False
         return True
 
-    def _remember_file(self, path: Path | None) -> None:
+    def openDocument(self, path: str | Path | None = None) -> bool:
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Open Document", "", self.file_filter
+            )
+        if not path:
+            return False
+
+        document: DocumentModel | None = None
+        try:
+            document = self.document_type.open(path)
+            view = self.createDocumentView(document)
+        except Exception as error:
+            if document is not None:
+                document.close()
+                document.deleteLater()
+            QMessageBox.warning(self, "Could not open document", str(error))
+            return False
+
+        if not self.closeDocument():
+            self.destroyDocumentView(view)
+            document.close()
+            document.deleteLater()
+            return False
+
+        document.setParent(self)
+        self._layout.addWidget(view)
+        self._current_document_view = view
+        self._closed = False
+        self.__rememberFile(document.path)
+        self.__populate_recent_files_menu()
+        return True
+
+    def closeDocument(self) -> bool:
+        view = self._current_document_view
+        if view is None:
+            return True
+        document = view.document()
+        if not view.close():
+            return False
+
+        self._current_document_view = None
+        self._layout.removeWidget(view)
+        self.destroyDocumentView(view)
+        document.close()
+        document.deleteLater()
+        return True
+
+    def saveDocument(self) -> bool:
+        model = self.activeDocument()
+        if model is None:
+            return False
+        if model.path is None:
+            return self.saveDocumentAs()
+        path = model.path
+
+        try:
+            try:
+                model.save()
+            except FileChangedError as error:
+                answer = QMessageBox.question(
+                    self, "File changed externally",
+                    f"{error}\n\nOverwrite it with this document?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if (
+                    answer != QMessageBox.StandardButton.Yes
+                    or self.activeDocument() is not model
+                    or model.path != path
+                ):
+                    return False
+                model.save(force=True)
+        except Exception as error:
+            QMessageBox.warning(self, "Could not save document", str(error))
+            return False
+
+        self.__rememberFile(model.path)
+        self.__populate_recent_files_menu()
+        return True
+
+    def saveDocumentAs(self) -> bool:
+        model = self.activeDocument()
+        if model is None:
+            return False
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Document As",
+            str(model.path) if model.path is not None else "", self.file_filter,
+        )
+        if not path or self.activeDocument() is not model:
+            return False
+
+        try:
+            # The file dialog confirms replacement of an existing file.
+            model.save_as(path, force=True)
+        except Exception as error:
+            QMessageBox.warning(self, "Could not save document", str(error))
+            return False
+        self.__rememberFile(model.path)
+        self.__populate_recent_files_menu()
+        return True
+
+    def __rememberFile(self, path: Path | None) -> None:
         if path is None:
             return
         filename = str(path.resolve())
@@ -304,197 +327,95 @@ class DocumentActions(QObject):
             if os.path.normcase(existing) != path_key
         ]
         self._recent_files = [filename, *previous][:5]
-        self.open_recent_menu.setEnabled(True)
-        if self._settings is not None:
-            self._settings.setValue("recentFiles", self._recent_files)
-            self._settings.sync()
+        self._settings.setValue("recentFiles", self._recent_files)
+        self._settings.sync()
 
-    def _populate_recent_files_menu(self) -> None:
-        self.open_recent_menu.clear()
-        self.open_recent_menu.setEnabled(bool(self._recent_files))
+    def __populate_recent_files_menu(self) -> None:
+        self._open_recent_menu.clear()
+        self._open_recent_menu.setEnabled(bool(self._recent_files))
         for filename in self._recent_files:
-            action = self.open_recent_menu.addAction(filename)
+            action = self._open_recent_menu.addAction(filename)
             action.triggered.connect(
-                lambda checked=False, path=filename: self.open_file(path)
+                lambda checked=False, path=filename: self.openDocument(path)
             )
 
-    @Slot()
-    def save(self) -> bool:
-        document = self._document
-        if document is None:
-            return False
-        if document.path is None:
-            return self.save_as()
-        try:
-            try:
-                document.save()
-            except FileChangedError as exc:
-                answer = QMessageBox.question(
-                    self._dialog_parent,
-                    "File changed externally",
-                    f"{exc}\n\nOverwrite it with this document?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
-                )
-                if answer != QMessageBox.StandardButton.Yes or self._document is not document:
-                    return False
-                document.save(force=True)
-        except Exception as exc:
-            self.errorOccurred.emit(f"Could not save file: {exc}")
-            return False
-        self._remember_file(document.path)
-        self.documentSaved.emit(document)
-        return True
-
-    @Slot()
-    def save_as(self) -> bool:
-        document = self._document
-        if document is None:
-            return False
-        filename, _ = QFileDialog.getSaveFileName(
-            self._dialog_parent, "Save As",
-            str(document.path) if document.path is not None else "",
-            self._file_filter,
-        )
-        # A modal dialog can process events that switch the active document.
-        if not filename or self._document is not document:
-            return False
-        try:
-            # The save dialog confirms replacement of an existing destination.
-            document.save_as(filename, force=True)
-        except Exception as exc:
-            self.errorOccurred.emit(f"Could not save file: {exc}")
-            return False
-        self._remember_file(document.path)
-        self.documentSaved.emit(document)
-        return True
-
-
-if __name__ == "__main__":
-    """A minimal text editor built on DocumentModel, DocumentActions and DocumentSession."""
-
-    import json
-    import sys
-    from pathlib import Path
-    from typing import Self
-
-    from qtpy.QtCore import QObject, QSettings, QSignalBlocker, QStandardPaths, Slot
-    from qtpy.QtGui import QCloseEvent, QKeySequence
-    from qtpy.QtWidgets import QApplication, QMainWindow, QMessageBox, QPlainTextEdit, QWidget
-
-    # Adjust to the name of your module.
-    # from documents import DocumentActions, DocumentModel, DocumentSession
-
-
-    class MyDocument(DocumentModel):
-        def __init__(self, text: str = "", parent: QObject | None = None) -> None:
-            super().__init__(parent)
-            self.text = text
-
-        def serialize(self) -> bytes:
-            # Must be valid JSON, because DocumentSession embeds it in its own JSON.
-            return json.dumps({"text": self.text}, ensure_ascii=False).encode("utf-8")
-
-        @classmethod
-        def deserialize(cls, contents: bytes) -> Self:
-            data = json.loads(contents)
-            if not isinstance(data, dict) or not isinstance(data.get("text"), str):
-                raise ValueError("Not a MyDocument file.")
-            return cls(data["text"])
-
-
-    class MyWindow(QMainWindow):
-        def __init__(self, parent: QWidget | None = None) -> None:
-            super().__init__(parent)
-
-            self._editor = QPlainTextEdit(self)
-            self.setCentralWidget(self._editor)
-
-            # File actions, with recent files persisted in QSettings.
-            self._file_actions = DocumentActions(
-                MyDocument,
-                self,
-                file_filter="My Documents (*.mydoc);;All Files (*)",
-                settings=QSettings(),
+    def storeSession(self) -> None:
+        model = self.activeDocument()
+        # Serialize first so a failed serialization leaves the old session intact.
+        contents = QByteArray(model.serialize()) if model is not None else None
+        self._settings.remove("session")
+        if model is not None:
+            self._settings.setValue("session/version", 1)
+            self._settings.setValue("session/contents", contents)
+            self._settings.setValue(
+                "session/path", str(model.path) if model.path is not None else ""
             )
-            self._file_actions.documentOpened.connect(self._set_document)
-            self._file_actions.documentSaved.connect(self._update_title)
-            self._file_actions.errorOccurred.connect(self._show_error)
+            stamp = model.file_stamp
+            if stamp is not None:
+                # Preserve nanosecond precision across settings backends.
+                self._settings.setValue("session/mtime_ns", str(stamp.st_mtime_ns))
+                self._settings.setValue("session/size", str(stamp.st_size))
+        self._settings.sync()
+        if self._settings.status() != QSettings.Status.NoError:
+            raise OSError("Could not store session settings.")
 
-            self._file_actions.open_action.setShortcut(QKeySequence.StandardKey.Open)
-            self._file_actions.save_action.setShortcut(QKeySequence.StandardKey.Save)
-            self._file_actions.save_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
+    def restoreSession(self) -> bool:
+        """Restore content and its file baseline without reopening the source file."""
+        document: DocumentModel | None = None
+        try:
+            contents = self._settings.value("session/contents")
+            if contents is None:
+                return False
+            version = self._settings.value("session/version", 0, type=int)
+            if version != 1 or not isinstance(contents, QByteArray):
+                raise ValueError("Unsupported session format.")
 
-            menu = self.menuBar().addMenu("&File")
-            menu.addAction(self._file_actions.open_action)
-            menu.addMenu(self._file_actions.open_recent_menu)
-            menu.addSeparator()
-            menu.addAction(self._file_actions.save_action)
-            menu.addAction(self._file_actions.save_as_action)
+            filename = self._settings.value("session/path", "", type=str)
+            path = Path(filename).resolve() if filename else None
+            mtime = self._settings.value("session/mtime_ns", "", type=str)
+            size = self._settings.value("session/size", "", type=str)
+            stamp = None
+            if mtime or size:
+                if path is None or not mtime or not size:
+                    raise ValueError("Incomplete session file stamp.")
+                stamp = FileStamp(int(mtime), int(size))
+                if stamp.st_size < 0:
+                    raise ValueError("Invalid session file size.")
 
-            # Restore the last session, or start with an empty document.
-            data_dir = Path(QStandardPaths.writableLocation(
-                QStandardPaths.StandardLocation.AppDataLocation
-            ))
-            self._session = DocumentSession(MyDocument, data_dir / "session.json")
+            document = self.document_type.deserialize(bytes(contents))
+            document.restore_file_binding(path, stamp)
+            view = self.createDocumentView(document)
+        except Exception as error:
+            if document is not None:
+                document.close()
+                document.deleteLater()
+            QMessageBox.warning(self, "Could not restore session", str(error))
+            return False
 
-            try:
-                document = self._session.restore()
-            except Exception as exc:
-                self._show_error(f"Could not restore the last session: {exc}")
-                document = None
+        if not self.closeDocument():
+            self.destroyDocumentView(view)
+            document.close()
+            document.deleteLater()
+            return False
 
-            self._document: MyDocument | None = None
-            self._set_document(document or MyDocument())
-            self._editor.textChanged.connect(self._on_text_changed)
+        document.setParent(self)
+        self._layout.addWidget(view)
+        self._current_document_view = view
+        self._closed = False
+        return True
 
-        @Slot(object)
-        def _set_document(self, document: MyDocument) -> None:
-            """Display a document and retire the previous one."""
-            previous = self._document
-            document.setParent(self)
-            self._document = document
-            self._file_actions.setDocument(document)
-
-            with QSignalBlocker(self._editor):
-                self._editor.setPlainText(document.text)
-            self._update_title()
-
-            if previous is not None and previous is not document:
-                previous.deleteLater()
-
-        @Slot()
-        def _on_text_changed(self) -> None:
-            self._document.text = self._editor.toPlainText()
-
-        @Slot()
-        def _update_title(self) -> None:
-            path = self._document.path
-            self.setWindowTitle(path.name if path is not None else "Untitled")
-
-        @Slot(str)
-        def _show_error(self, message: str) -> None:
-            QMessageBox.warning(self, "Error", message)
-
-        def closeEvent(self, event: QCloseEvent) -> None:
-            # Keeps the content, file path and file stamp for the next launch.
-            # It does not write to the document's own file.
-            try:
-                self._session.save(self._document)
-            except Exception as exc:
-                self._show_error(f"Could not save the session: {exc}")
-                event.ignore()
-                return
-            super().closeEvent(event)
-
-
-
-    app = QApplication(sys.argv)
-    # These determine where QSettings and the session file are stored.
-    app.setOrganizationName("Example")
-    app.setApplicationName("DocumentExample")
-
-    window = MyWindow()
-    window.resize(800, 600)
-    window.show()
-    sys.exit(app.exec())
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._closed:
+            event.accept()
+            return
+        try:
+            self.storeSession()
+        except Exception as error:
+            QMessageBox.warning(self, "Could not store session", str(error))
+            event.ignore()
+            return
+        if not self.closeDocument():
+            event.ignore()
+            return
+        self._closed = True
+        event.accept()
