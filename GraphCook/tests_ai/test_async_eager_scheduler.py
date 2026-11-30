@@ -83,10 +83,10 @@ def pause_next_graph(
     monkeypatch: pytest.MonkeyPatch, *, fail: bool = False,
 ) -> Iterator[tuple[Event, Event]]:
     entered, release = Event(), Event()
-    original = editor.Executor.execute_subgraph
+    original = editor.EagerExecutor.execute_subgraph
 
     def execute(
-        executor: editor.Executor, graph: Graph[NodeId, editor._NodeConfig],
+        executor: editor.EagerExecutor, graph: Graph[NodeId, editor._NodeConfig],
     ) -> dict[NodeId, NodeStatus]:
         if not entered.is_set():
             entered.set()
@@ -97,7 +97,7 @@ def pause_next_graph(
         return original(executor, graph)
 
     with monkeypatch.context() as patch:
-        patch.setattr(editor.Executor, "execute_subgraph", execute)
+        patch.setattr(editor.EagerExecutor, "execute_subgraph", execute)
         try:
             yield entered, release
         finally:

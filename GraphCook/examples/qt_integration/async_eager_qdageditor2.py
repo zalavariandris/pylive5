@@ -109,27 +109,27 @@ class _NodeConfig(TypedDict):
     kwargs: dict[str, Any]
 
 
-class Executor:
+class EagerExecutor:
     def __init__(self)->None:
         # internal state?
         self._source: str = "" # hold the current script to compare against new submissions
-        self.operators: dict[OperatorHandle, Callable] = dict()
-        self.signatures: dict[OperatorHandle, OperatorSignature] = dict()
+        self._operators: dict[OperatorHandle, Callable] = dict()
+        self._signatures: dict[OperatorHandle, OperatorSignature] = dict()
         self.cache = MemoryCache[NodeId, Any]()
 
         # computed
-        self.node_statuses: dict[NodeId, NodeStatus] = dict()
+        self._node_statuses: dict[NodeId, NodeStatus] = dict()
 
     def execute_script(
         self, script: str
-    ) -> dict[OperatorHandle, OperatorSignature]:
+    ) -> dict[OperatorHandle, tuple[Callable, int]]:
         try:
             operators = _execute_provider(script)
             changes = ast_functions_diff(self._source, script)
             signatures: dict[OperatorHandle, OperatorSignature] = {}
 
             for handle, func in operators.items():
-                previous = self.signatures.get(handle)
+                previous = self._signatures.get(handle)
                 revision = previous.revision if previous is not None else 0
 
                 if previous is not None and handle.name in changes.changed:
@@ -139,13 +139,13 @@ class Executor:
                     func, revision=revision
                 )
         except Exception:
-            self.operators.clear()
-            self.signatures.clear()
+            self._operators.clear()
+            self._signatures.clear()
             raise
 
         self._source = script
-        self.operators = operators
-        self.signatures = signatures
+        self._operators = operators
+        self._signatures = signatures
 
         return {
             handle: (func, signatures[handle].revision)
@@ -169,7 +169,7 @@ class Executor:
         try:
             _execute_graph(
                 subgraph,
-                self.operators,
+                self._operators,
                 cache=self.cache,
                 callback=record_status,
             )
@@ -178,7 +178,7 @@ class Executor:
             # Nodes not reached remain DirtyStatus.
             pass
 
-        self.node_statuses = statuses
+        self._node_statuses = statuses
         return statuses
 
 
@@ -254,7 +254,7 @@ class Engine:
         # self.graph:ObservableGraph[NodeId] = ObservableGraph()
         # self.invalidator: Invalidator = Invalidator(self.graph)
         # self.invalidator.listen(lambda nodes: self._handle_invalidation(nodes))
-        self.executor: Executor = Executor()
+        self.executor: EagerExecutor = EagerExecutor()
         # self._operators: dict[OperatorHandle, object] = dict()
         # self._status: dict[NodeId, Any] = dict() # consider using an ObservableDict?
 
@@ -289,12 +289,12 @@ class Engine:
 
 
 class ExecutorWorker(Thread):
-    def __init__(self, tasks: Queue[tuple[Future, Callable[[Executor], Any]]])->None:
+    def __init__(self, tasks: Queue[tuple[Future, Callable[[EagerExecutor], Any]]])->None:
         super().__init__()
         self._tasks = tasks
 
     def run(self) -> None:
-        executor = Executor()
+        executor = EagerExecutor()
         while True:
             future, task = self._tasks.get()
             if task is None:
@@ -316,17 +316,17 @@ class ExecutorWorker(Thread):
 
 
 class ExecutorClient:
-    def __init__(self, tasks: Queue[tuple[Future, Callable[[Executor], Any]]]) -> None:
+    def __init__(self, tasks: Queue[tuple[Future, Callable[[EagerExecutor], Any]]]) -> None:
         self._tasks = tasks
 
-    async def submit(self, process: Callable[[Executor], Any]) -> Any:
+    async def submit(self, process: Callable[[EagerExecutor], Any]) -> Any:
         future = Future[Any]()
         self._tasks.put((future, process))
         return await asyncio.wrap_future(future)
 
     async def execute_script(self, new_script: str) -> dict[OperatorHandle, OperatorSignature]:
         def execute(
-            executor: Executor,
+            executor: EagerExecutor,
         ) -> dict[OperatorHandle, OperatorSignature]:
             operators = executor.execute_script(new_script)
             return {
@@ -739,7 +739,6 @@ def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
     return graph
 
 
-
 class EngineDocument(DocumentModel):
     scriptStatusChanged = Signal(str, bool)
     graphStatusChanged = Signal(str, bool)
@@ -758,7 +757,7 @@ class EngineDocument(DocumentModel):
         ] = {}
 
         # async client worker setup
-        self._tasks: Queue[tuple[Future, Callable[[Executor], Any]]] = Queue()
+        self._tasks: Queue[tuple[Future, Callable[[EagerExecutor], Any]]] = Queue()
         self.worker = ExecutorWorker(self._tasks)
         self.client = ExecutorClient(self._tasks)
 
@@ -769,11 +768,6 @@ class EngineDocument(DocumentModel):
 
         self.worker.start()
         self.graph_model = EagerGraphModel(self._config.graph, parent=self)
-
-        # Graph Execution Scheduler
-        class Scheduler(QObject):
-            def __init__(self, parent: QObject|None = None):
-                super().__init__(parent=parent)
 
         self._script_pending = False
         self._graph_pending = False

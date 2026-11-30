@@ -220,7 +220,7 @@ def test_execution_snapshot_survives_later_edits(
     assert snapshot.nodes() == (SOURCE, TARGET)
     assert list(snapshot.links()) == [Link(SOURCE, TARGET, "text")]
 
-    executor = editor.Executor()
+    executor = editor.EagerExecutor()
     executor.execute_script(
         'def source(value): return value\n'
         'def target(text, extra): return f"{text}:{extra}"\n'
