@@ -124,6 +124,7 @@ class DocumentModel(QObject):
         return document
 
     def save(self, *, force: bool = False) -> None:
+        """raises value error if the document has no path."""
         if self._path is None:
             raise ValueError("Document has no path; use save_as() first.")
 
@@ -140,7 +141,7 @@ class DocumentModel(QObject):
         if not force:
             try:
                 current_stamp = FileStamp.from_stat(path.stat())
-            except FileNotFoundError:
+            except:
                 current_stamp = None
             expected_stamp = self._file_stamp if path == self._path else None
             if current_stamp != expected_stamp:

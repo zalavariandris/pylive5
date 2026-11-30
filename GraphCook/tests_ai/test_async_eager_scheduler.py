@@ -33,8 +33,8 @@ def qt_loop(qapp: QApplication) -> Iterator[QEventLoop]:
 
 
 @pytest.fixture
-def model(qt_loop: QEventLoop) -> Iterator[editor.EngineDocument]:
-    model = editor.EngineDocument("", Graph[NodeId, editor._NodeConfig]())
+def model(qt_loop: QEventLoop) -> Iterator[editor.EagerEngineModel]:
+    model = editor.EagerEngineModel("", Graph[NodeId, editor._NodeConfig]())
     model._execution_timer.setInterval(10)
     try:
         yield model
@@ -53,7 +53,7 @@ async def wait_until(predicate: Callable[[], bool]) -> None:
         await asyncio.sleep(0.005)
 
 
-async def wait_idle(model: editor.EngineDocument) -> None:
+async def wait_idle(model: editor.EagerEngineModel) -> None:
     await wait_until(lambda: not (
         model._executing
         or model._draining
@@ -63,7 +63,7 @@ async def wait_idle(model: editor.EngineDocument) -> None:
     ))
 
 
-async def create_hello(model: editor.EngineDocument) -> NodeName:
+async def create_hello(model: editor.EagerEngineModel) -> NodeName:
     model.script_model.setPlainText(SCRIPT)
     await wait_idle(model)
     node = model.create_node(OperatorHandle("hello"))
@@ -72,7 +72,7 @@ async def create_hello(model: editor.EngineDocument) -> NodeName:
     return node
 
 
-def result(model: editor.EngineDocument, node: NodeName) -> object:
+def result(model: editor.EagerEngineModel, node: NodeName) -> object:
     status = model.graph_model._computed_node_states[model.graph_model._mapToSource(node)]["status"]
     assert isinstance(status, SucceededStatus)
     return status.value
@@ -105,7 +105,7 @@ def pause_next_graph(
 
 
 def test_only_explicit_operator_columns_schedule_execution(
-    model: editor.EngineDocument, qt_loop: QEventLoop,
+    model: editor.EagerEngineModel, qt_loop: QEventLoop,
 ) -> None:
     async def scenario() -> None:
         node = await create_hello(model)
@@ -126,7 +126,7 @@ def test_only_explicit_operator_columns_schedule_execution(
     qt_loop.run_until_complete(scenario())
 
 
-def test_closed_model_ignores_late_change_signals(model: editor.EngineDocument) -> None:
+def test_closed_model_ignores_late_change_signals(model: editor.EagerEngineModel) -> None:
     model.close()
     model.script_model.setPlainText(SCRIPT)
     model.request_graph_execution()
@@ -138,7 +138,7 @@ def test_closed_model_ignores_late_change_signals(model: editor.EngineDocument) 
 
 
 def test_inputs_and_topology_automatically_recompute(
-    model: editor.EngineDocument, qt_loop: QEventLoop,
+    model: editor.EagerEngineModel, qt_loop: QEventLoop,
 ) -> None:
     async def scenario() -> None:
         node = await create_hello(model)
@@ -175,7 +175,7 @@ def test_inputs_and_topology_automatically_recompute(
 @pytest.mark.parametrize("fail", [False, True], ids=["result", "error"])
 @pytest.mark.parametrize("change", ["input", "script"])
 def test_busy_graph_discards_obsolete_response_and_reruns(
-    model: editor.EngineDocument, qt_loop: QEventLoop,
+    model: editor.EagerEngineModel, qt_loop: QEventLoop,
     monkeypatch: pytest.MonkeyPatch, fail: bool, change: str,
 ) -> None:
     async def scenario() -> None:
@@ -216,7 +216,7 @@ def test_busy_graph_discards_obsolete_response_and_reruns(
 
 @pytest.mark.parametrize("script", ["def hello(", ""], ids=["invalid", "empty"])
 def test_script_changes_clear_signatures_and_recover(
-    model: editor.EngineDocument, qt_loop: QEventLoop, script: str,
+    model: editor.EagerEngineModel, qt_loop: QEventLoop, script: str,
 ) -> None:
     async def scenario() -> None:
         node = await create_hello(model)
@@ -243,12 +243,12 @@ def test_script_changes_clear_signatures_and_recover(
 
 @pytest.mark.parametrize("action_name", ["execute script", "execute graph"])
 def test_menu_actions_queue_work_while_busy(
-    model: editor.EngineDocument, qt_loop: QEventLoop,
+    model: editor.EagerEngineModel, qt_loop: QEventLoop,
     monkeypatch: pytest.MonkeyPatch, qtbot: QtBot, action_name: str,
 ) -> None:
     # Attach the fixture's model to the real window on the same event loop.
-    window = editor.EngineDocumentWindow()
-    window.setDocument(model)
+    window = editor.EagerEngineView()
+    window.setModel(model)
     qtbot.addWidget(window)
     action = next(action for action in window.edit_menu.actions() if action.text() == action_name)
 
