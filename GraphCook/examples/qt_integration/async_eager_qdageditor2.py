@@ -805,27 +805,6 @@ class EngineDocument(DocumentModel):
         signature = self._operator_signatures[handle]
         return self.graph_model.addNode(handle, signature)
 
-    def _handle_client_changes(self, changes):
-        if operator_changes:=changes.get("operators", dict):
-            fut = self.client.get_operators()
-            def refresh_operator_model(oparetos: dict):
-                self.operators.setStringList([op["name"] for op in oparetos.values()])
-
-            fut.add_done_callback(lambda f: (
-                self._operator_signatures.update({
-                    op.handle: op.signature 
-                    for op in f.result()
-                }),
-                refresh_operator_model({op.handle: {"name": op.signature.name} for op in f.result()})
-            ))
-
-        if graph_changes:=changes.get("graph", dict):
-            if node_changes:=graph_changes.get("nodes", dict):
-                print(node_changes)
-
-            if link_changes:=graph_changes.get("links", dict):
-                print(link_changes)
-
     @asyncSlot()
     async def execute_script(self) -> None:
         if self._closed or self._executing:
@@ -965,7 +944,7 @@ class EngineDocument(DocumentModel):
         return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
 
 
-class DocumentWindow(QWidget):
+class EngineDocumentWindow(QWidget):
     def __init__(
         self, *, session: DocumentSession[EngineDocument] | None = None,
         settings: QSettings | None = None,
@@ -1279,6 +1258,7 @@ class DocumentWindow(QWidget):
 
 
 
+
 if __name__ == "__main__":
     import sys
     from qtpy.QtWidgets import QApplication
@@ -1317,7 +1297,7 @@ if __name__ == "__main__":
 
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
-    window = DocumentWindow(session=session, settings=settings)
+    window = EngineDocumentWindow(session=session, settings=settings)
     window.setWindowTitle("GraphCook")
     window.setDocument(document)
     document.request_script_execution()

@@ -49,13 +49,13 @@ def make_model(qt_loop: QEventLoop) -> Iterator[Callable[[str], editor.EngineDoc
 
 
 @pytest.fixture
-def window(qtbot: QtBot, qt_loop: QEventLoop) -> editor.DocumentWindow:
-    window = editor.DocumentWindow()
+def window(qtbot: QtBot, qt_loop: QEventLoop) -> editor.EngineDocumentWindow:
+    window = editor.EngineDocumentWindow()
     qtbot.addWidget(window)
     return window
 
 
-def test_window_without_model_has_no_active_document_actions(window: editor.DocumentWindow) -> None:
+def test_window_without_model_has_no_active_document_actions(window: editor.EngineDocumentWindow) -> None:
     assert window.document() is None
     assert window.graphselection is None
     assert not window.script_edit.isEnabled()
@@ -72,7 +72,7 @@ def test_window_without_model_has_no_active_document_actions(window: editor.Docu
 
 
 def test_replacement_and_detachment_rebind_all_views_and_selections(
-    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.EngineDocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     tmp_path: Path,
 ) -> None:
     first, second = make_model("first"), make_model("second")
@@ -118,7 +118,7 @@ def test_replacement_and_detachment_rebind_all_views_and_selections(
 
 
 def test_actions_and_status_signals_follow_only_current_model(
-    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.EngineDocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first, second = make_model("first"), make_model("second")
@@ -147,7 +147,7 @@ def test_actions_and_status_signals_follow_only_current_model(
 
 
 def test_graph_requests_follow_replaced_model(
-    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.EngineDocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first, second = make_model("first"), make_model("second")
@@ -161,7 +161,7 @@ def test_graph_requests_follow_replaced_model(
 
 
 def test_file_actions_round_trip_graph_and_retire_old_worker(
-    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.EngineDocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     original = make_model("original")
@@ -210,7 +210,7 @@ def test_file_actions_round_trip_graph_and_retire_old_worker(
 
 @pytest.mark.parametrize("contents", ["invalid JSON", '{"script": "", "graph": {}}'])
 def test_failed_open_keeps_current_document_and_filename(
-    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.EngineDocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, contents: str,
 ) -> None:
     model = make_model("current")
@@ -230,7 +230,7 @@ def test_failed_open_keeps_current_document_and_filename(
 
 
 def test_cancelled_save_as_preserves_filename(
-    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.EngineDocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     model = make_model("current")
@@ -242,7 +242,7 @@ def test_cancelled_save_as_preserves_filename(
 
 
 def test_open_recent_menu_rebinds_the_window_and_retires_the_previous_engine(
-    window: editor.DocumentWindow, make_model: Callable[[str], editor.EngineDocument],
+    window: editor.EngineDocumentWindow, make_model: Callable[[str], editor.EngineDocument],
     tmp_path: Path,
 ) -> None:
     first = make_model("first")

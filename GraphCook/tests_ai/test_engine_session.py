@@ -58,11 +58,11 @@ def session(tmp_path: Path) -> editor.DocumentSession[editor.EngineDocument]:
 def make_window(
     qtbot: QtBot, qt_loop: QEventLoop,
     session: editor.DocumentSession[editor.EngineDocument],
-) -> Iterator[Callable[[], editor.DocumentWindow]]:
-    windows: list[editor.DocumentWindow] = []
+) -> Iterator[Callable[[], editor.EngineDocumentWindow]]:
+    windows: list[editor.EngineDocumentWindow] = []
 
-    def create() -> editor.DocumentWindow:
-        window = editor.DocumentWindow(session=session)
+    def create() -> editor.EngineDocumentWindow:
+        window = editor.EngineDocumentWindow(session=session)
         qtbot.addWidget(window)
         windows.append(window)
         return window
@@ -80,7 +80,7 @@ def make_window(
 
 @pytest.mark.parametrize("saved", [False, True], ids=["untitled", "file-bound"])
 def test_close_and_launch_restore_unsaved_content_with_a_fresh_layout(
-    document: editor.EngineDocument, make_window: Callable[[], editor.DocumentWindow],
+    document: editor.EngineDocument, make_window: Callable[[], editor.EngineDocumentWindow],
     tmp_path: Path, saved: bool, monkeypatch: pytest.MonkeyPatch,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
@@ -137,7 +137,7 @@ def test_close_and_launch_restore_unsaved_content_with_a_fresh_layout(
 
 @pytest.mark.parametrize("change", ["mtime", "size", "deleted"])
 def test_external_change_while_closed_requires_confirmation_after_restore(
-    document: editor.EngineDocument, make_window: Callable[[], editor.DocumentWindow],
+    document: editor.EngineDocument, make_window: Callable[[], editor.EngineDocumentWindow],
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
@@ -219,7 +219,7 @@ def test_open_remembers_the_stamp_and_atomic_failure_preserves_the_file(
 
 @pytest.mark.parametrize("close_anyway", [False, True], ids=["cancel", "close"])
 def test_failed_session_save_can_cancel_closing_without_losing_the_document(
-    document: editor.EngineDocument, make_window: Callable[[], editor.DocumentWindow],
+    document: editor.EngineDocument, make_window: Callable[[], editor.EngineDocumentWindow],
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close_anyway: bool,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
@@ -264,7 +264,7 @@ def test_failed_session_save_can_cancel_closing_without_losing_the_document(
     b'{"session_version": 1, "document": {}}',
 ])
 def test_invalid_session_does_not_attach_a_document(
-    make_window: Callable[[], editor.DocumentWindow], tmp_path: Path, contents: bytes,
+    make_window: Callable[[], editor.EngineDocumentWindow], tmp_path: Path, contents: bytes,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
     session_path = tmp_path / "session.json"
@@ -278,7 +278,7 @@ def test_invalid_session_does_not_attach_a_document(
 
 
 def test_missing_session_leaves_startup_to_create_a_default_document(
-    make_window: Callable[[], editor.DocumentWindow], tmp_path: Path,
+    make_window: Callable[[], editor.EngineDocumentWindow], tmp_path: Path,
     session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
     window = make_window()
@@ -313,7 +313,7 @@ def test_session_uses_the_supplied_document_type_without_a_window(
 
 
 def test_closing_saves_the_current_document_after_rebinding(
-    document: editor.EngineDocument, make_window: Callable[[], editor.DocumentWindow],
+    document: editor.EngineDocument, make_window: Callable[[], editor.EngineDocumentWindow],
     tmp_path: Path, session: editor.DocumentSession[editor.EngineDocument],
 ) -> None:
     document.save_as(tmp_path / "original.cook.json")
