@@ -30,6 +30,11 @@ class NodeDataViewerDelegate(QObject):
     ) -> None:
         editor.display(model.nodeData(node, column, Qt.ItemDataRole.EditRole))
 
+    def setModelData(
+        self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> None:
+        pass
+
     def destroyEditor(self, editor: QWidget) -> None:
         editor.setParent(None)  # leave the layout at once, deleteLater is deferred
         editor.deleteLater()
@@ -63,6 +68,18 @@ class NodeDataViewer(QWidget):
 
     def displayColumn(self) -> int:
         return self._column
+
+    def delegate(self) -> NodeDataViewerDelegate:
+        return self._delegate
+
+    def setDelegate(self, delegate: NodeDataViewerDelegate) -> None:
+        """Use the delegate to create editors. The viewer does not take ownership of it."""
+        if delegate is self._delegate:
+            return
+
+        self._destroy_editor()  # the delegate that created the editor must destroy it
+        self._delegate = delegate
+        self._rebuild_editor()
 
     def setModel(self, model: AbstractDAGModel | None) -> None:
         if model is self._model:
@@ -126,12 +143,16 @@ class NodeDataViewer(QWidget):
         if self._editor is not None and node in nodes and self._column in columns:
             self._delegate.setEditorData(self._editor, self._model, node, self._column)
 
+    def _destroy_editor(self) -> None:
+        if self._editor is None:
+            return
+        self._layout.removeWidget(self._editor)
+        self._delegate.destroyEditor(self._editor)
+        self._editor = None
+
     def _rebuild_editor(self) -> None:
         """Destroy the editor and create one for the current node and column."""
-        if self._editor is not None:
-            self._layout.removeWidget(self._editor)
-            self._delegate.destroyEditor(self._editor)
-            self._editor = None
+        self._destroy_editor()
 
         node = self._current_node()
         has_node = node is not None and self._model is not None

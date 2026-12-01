@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from pytestqt.qtbot import QtBot
 from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QWidget
 from shiboken6 import isValid
 
 from myqtx.widgets import DisplayWidget
@@ -16,7 +17,7 @@ from qdageditor5.models.abstract_dag_model import (
     NodeName,
     OutletName,
 )
-from qdageditor5.views.node_data_viewer import NodeDataViewer
+from qdageditor5.views.node_data_viewer import NodeDataViewer, NodeDataViewerDelegate
 
 
 class DataModel(AbstractDAGModel):
@@ -138,3 +139,58 @@ def test_clearing_the_current_node_restores_the_placeholder(
     viewer.selectionModel().setCurrentNode(None)
     assert viewer._editor is None
     assert not viewer._placeholder.isHidden()
+
+
+class RecordingDelegate(NodeDataViewerDelegate):
+    def __init__(self) -> None:
+        super().__init__()
+        self.created: list[DisplayWidget] = []
+        self.destroyed: list[QWidget] = []
+
+    def createEditor(self, parent, model, node, column):
+        editor = super().createEditor(parent, model, node, column)
+        self.created.append(editor)
+        return editor
+
+    def setEditorData(self, editor, model, node, column):
+        editor.display(f"custom {node}/{column}")
+
+    def destroyEditor(self, editor) -> None:
+        self.destroyed.append(editor)
+        super().destroyEditor(editor)
+
+
+def test_set_delegate_replaces_the_editor_and_uses_the_new_delegate(
+    viewer: NodeDataViewer, model: DataModel,
+) -> None:
+    first, _ = model.nodes()
+    default = viewer.delegate()
+    viewer.selectionModel().setCurrentNode(first)
+    old_editor = viewer._editor
+
+    delegate = RecordingDelegate()
+    viewer.setDelegate(delegate)
+
+    assert viewer.delegate() is delegate
+    assert viewer._editor is not old_editor
+    assert delegate.created == [viewer._editor]
+    assert shown(viewer) == f"custom {first}/0"
+    assert viewer.delegate() is not default
+
+
+def test_set_delegate_lets_the_old_delegate_destroy_its_editor(
+    viewer: NodeDataViewer, model: DataModel,
+) -> None:
+    first, second = model.nodes()
+    first_delegate = RecordingDelegate()
+    viewer.setDelegate(first_delegate)
+    viewer.selectionModel().setCurrentNode(first)
+    editor = viewer._editor
+
+    viewer.setDelegate(RecordingDelegate())
+    assert first_delegate.destroyed == [editor]
+
+    # Later changes no longer involve the replaced delegate.
+    viewer.selectionModel().setCurrentNode(second)
+    assert first_delegate.destroyed == [editor]
+    assert first_delegate.created == [editor]
