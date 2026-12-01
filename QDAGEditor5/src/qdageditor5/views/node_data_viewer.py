@@ -1,19 +1,38 @@
 from typing import Callable
 
 from qtpy.QtWidgets import (
+    QLabel,
     QVBoxLayout, 
     QWidget
 )
 from qtpy.QtCore import (
+    QObject,
     Qt, 
-    Signal, 
     SignalInstance,
 )
 
 from myqtx.widgets import DisplayWidget
 
-from ..models.abstract_dag_model import AbstractDAGModel, NodeName, InletName
+from ..models.abstract_dag_model import AbstractDAGModel, NodeName
 from ..models.graph_selection_model import GraphSelectionModel
+
+
+class NodeDataViewerDelegate(QObject):
+    """Creates, fills and destroys the editor that displays a node's data."""
+
+    def createEditor(
+        self, parent: QWidget | None, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> DisplayWidget:
+        return DisplayWidget(parent)
+
+    def setEditorData(
+        self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> None:
+        editor.display(model.nodeData(node, column, Qt.ItemDataRole.EditRole))
+
+    def destroyEditor(self, editor: QWidget) -> None:
+        editor.setParent(None)  # leave the layout at once, deleteLater is deferred
+        editor.deleteLater()
 
 
 class NodeDataViewer(QWidget):
@@ -27,24 +46,20 @@ class NodeDataViewer(QWidget):
         self._model_connections: list[tuple[SignalInstance, Callable]] = []
         self._selection_connections: list[tuple[SignalInstance, Callable]] = []
 
-        main_layout = QVBoxLayout()
-        self.setLayout(main_layout)
-
-        self._display_widget = DisplayWidget()
-        main_layout.addWidget(self._display_widget)
+        self._delegate = NodeDataViewerDelegate(self)
+        self._editor: QWidget | None = None
         self._column = 0
+
+        self._layout = QVBoxLayout(self)
+        self._placeholder = QLabel("- no selection -", alignment=Qt.AlignmentFlag.AlignCenter)
+        self._layout.addWidget(self._placeholder)
 
     def setDisplayColumn(self, column: int) -> None:
         if column == self._column:
             return
 
         self._column = column
-        current = (
-            self._selection_model.currentNode()
-            if self._selection_model is not None
-            else None
-        )
-        self._refresh_display_widget(current)
+        self._rebuild_editor()
 
     def displayColumn(self) -> int:
         return self._column
@@ -85,9 +100,6 @@ class NodeDataViewer(QWidget):
         ):
             raise ValueError("The selection model must use the inspector's model")
 
-        if selection_model is self._selection_model:
-            return
-
         for signal, slot in self._selection_connections:
             signal.disconnect(slot)
             
@@ -101,27 +113,32 @@ class NodeDataViewer(QWidget):
             for signal, slot in self._selection_connections:
                 signal.connect(slot)
 
-        # Refresh the display widget with the current node of the new selection model.
-        current = (
-            selection_model.currentNode()
-            if selection_model is not None
-            else None
-        )
-        self._refresh_display_widget(current)
+        self._rebuild_editor()
+
+    def _current_node(self) -> NodeName | None:
+        return self._selection_model.currentNode() if self._selection_model is not None else None
 
     def _handle_current_node_changed(self, node: NodeName | None, previous: NodeName | None) -> None:
-        self._refresh_display_widget(node)
+        self._rebuild_editor()
 
     def _handle_node_data_changed(self, nodes, columns:list[int], roles: list[Qt.ItemDataRole]) -> None:
-        if self._selection_model is None:
-            return
-        current = self._selection_model.currentNode()
-        if current in nodes and self._column in columns:
-            self._refresh_display_widget(current)
+        node = self._current_node()
+        if self._editor is not None and node in nodes and self._column in columns:
+            self._delegate.setEditorData(self._editor, self._model, node, self._column)
 
-    def _refresh_display_widget(self, node: NodeName | None) -> None:
-        if node is None:
-            self._display_widget.display("- no selection -")
+    def _rebuild_editor(self) -> None:
+        """Destroy the editor and create one for the current node and column."""
+        if self._editor is not None:
+            self._layout.removeWidget(self._editor)
+            self._delegate.destroyEditor(self._editor)
+            self._editor = None
+
+        node = self._current_node()
+        has_node = node is not None and self._model is not None
+        self._placeholder.setVisible(not has_node)
+        if not has_node:
             return
-        data = self._model.nodeData(node, self._column, Qt.ItemDataRole.EditRole) if self._model is not None else None
-        self._display_widget.display(data)
+
+        self._editor = self._delegate.createEditor(self, self._model, node, self._column)
+        self._layout.addWidget(self._editor)
+        self._delegate.setEditorData(self._editor, self._model, node, self._column)
