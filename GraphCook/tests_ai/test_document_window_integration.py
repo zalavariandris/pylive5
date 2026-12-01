@@ -11,7 +11,7 @@ from qtpy.QtCore import QSettings
 from qtpy.QtWidgets import QApplication
 
 from GraphCook.examples.qt_integration import async_eager_qdageditor2 as editor
-from myqtx.document_model.document_model import DocumentView, DocumentWindow
+from myqtx.document_model.document_model import DocumentView, AbstractDocumentWindow
 
 
 @pytest.fixture
@@ -50,7 +50,7 @@ def test_window_restores_graph_and_restarts_execution(
     qtbot.addWidget(restored_window)
 
     try:
-        assert isinstance(window, DocumentWindow)
+        assert isinstance(window, AbstractDocumentWindow)
         assert window.newDocument()
         document = window.activeDocument()
         assert isinstance(document, editor.EagerEngineModel)
@@ -85,7 +85,7 @@ def test_window_restores_graph_and_restarts_execution(
         statuses = restored.graph_model._computed_node_states.values()
         assert [state["status"].value for state in statuses] == [43]
         restored_view = restored_window._current_document_view
-        assert restored_window.closeDocument()
+        assert restored_window.closeView()
         assert restored_view.model() is None
         assert not restored.worker.is_alive()
     finally:

@@ -29,8 +29,6 @@ from qtpy.QtWidgets import (
 )
 
 
-
-
 from qasync import QEventLoop, asyncSlot
 import PySide6QtAds as ads
 
@@ -58,11 +56,7 @@ from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.logview import LogView
 from myqtx.widgets.console import PythonConsole
-from myqtx.document_model.document_model import (
-    DocumentModel,
-    DocumentView,
-    DocumentWindow,
-)
+from myqtx.widgets.abstract_document_window import AbstractDocumentWindow
 from QtScriptEditorAdvanced import ScriptEditAdvanced
 
 from graphcook.core.changes import ObservableValue
@@ -736,7 +730,7 @@ def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
     return graph
 
 
-class EagerEngineModel(DocumentModel):
+class EagerEngineModel(QObject):
     scriptStatusChanged = Signal(str, bool)
     graphStatusChanged = Signal(str, bool)
 
@@ -934,17 +928,8 @@ class EagerEngineModel(DocumentModel):
         finally:
             self._draining = False
 
-    @classmethod
-    def deserialize(cls, contents: bytes) -> Self:
-        config = EngineConfig.from_dict(json.loads(contents.decode("utf-8")))
-        return cls(config)
 
-    def serialize(self) -> bytes:
-        config = EngineConfig(self.script_model.toPlainText(), self.graph_model.toPlainGraph())
-        return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
-
-
-class EagerEngineView(DocumentView):
+class EagerEngineView(QWidget):
     def __init__(self) -> None:
         super().__init__()
 
@@ -1189,14 +1174,27 @@ class EagerEngineView(DocumentView):
         status_bar.showMessage(message)
 
 
-class MainWindow(DocumentWindow):
-    document_type = EagerEngineModel
+class MainWindow(AbstractDocumentWindow[EagerEngineModel]):
     file_filter = "GraphCook documents (*.cook.json)"
 
-    def createDocumentView(self, document: DocumentModel) -> EagerEngineView:
-        if not isinstance(document, EagerEngineModel):
-            raise TypeError("Expected EagerEngineModel")
+    def serializeDocumentModel(self, document: EagerEngineModel) -> bytes:
+        config = EngineConfig(
+            document.script_model.toPlainText(),
+            document.graph_model.toPlainGraph(),
+        )
+        return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
 
+    def deserializeDocumentModel(self, data: bytes | None) -> EagerEngineModel:
+        if data is None:
+            return EagerEngineModel()
+        config = EngineConfig.from_dict(json.loads(data.decode("utf-8")))
+        return EagerEngineModel(config)
+
+    def destroyDocumentModel(self, document: EagerEngineModel) -> None:
+        document.close()
+        document.deleteLater()
+
+    def createDocumentView(self, document: EagerEngineModel) -> EagerEngineView:
         view = EagerEngineView()
         try:
             view.setModel(document)
@@ -1206,7 +1204,7 @@ class MainWindow(DocumentWindow):
             raise
         return view
 
-    def destroyDocumentView(self, view: DocumentView) -> None:
+    def destroyDocumentView(self, view: QWidget) -> None:
         if isinstance(view, EagerEngineView):
             view.setModel(None)
         super().destroyDocumentView(view)

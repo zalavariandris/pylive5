@@ -10,7 +10,7 @@ from qtpy.QtGui import QCloseEvent
 from qtpy.QtWidgets import QFileDialog, QMessageBox
 
 from myqtx.document_model.document_model import (
-    DocumentModel, DocumentView, DocumentWindow, FileChangedError,
+    DocumentModel, DocumentView, AbstractDocumentWindow, FileChangedError,
 )
 
 
@@ -47,7 +47,7 @@ class BinaryView(DocumentView):
             event.accept()
 
 
-class BinaryWindow(DocumentWindow):
+class BinaryWindow(AbstractDocumentWindow):
     document_type = BinaryDocument
     file_filter = "Binary files (*.bin)"
 
@@ -85,7 +85,7 @@ def test_new_retires_old_document_and_resets_file_identity(
 ) -> None:
     filename = tmp_path / "original.bin"
     filename.write_bytes(b"original")
-    assert window.openDocument(filename)
+    assert window.openFile(filename)
     previous = window.activeDocument()
     assert window.newDocument()
     assert previous.close_calls == 1
@@ -99,7 +99,7 @@ def test_failed_open_preserves_current_document(
     assert window.newDocument()
     original = window.activeDocument()
     original.contents = b"unsaved"
-    assert not window.openDocument(tmp_path / "missing.bin")
+    assert not window.openFile(tmp_path / "missing.bin")
     assert window.activeDocument() is original
     assert original.close_calls == 0
     assert original.contents == b"unsaved"
@@ -187,7 +187,7 @@ def test_restored_document_detects_external_edit(
 ) -> None:
     filename = tmp_path / "source.bin"
     filename.write_bytes(b"original")
-    assert window.openDocument(filename)
+    assert window.openFile(filename)
     window.activeDocument().contents = b"unsaved"
     assert window.close()
     filename.write_bytes(b"external replacement with a different size")
@@ -205,7 +205,7 @@ def test_close_document_clears_session_on_exit(
 ) -> None:
     assert window.newDocument()
     window.storeSession()
-    assert window.closeDocument()
+    assert window.closeView()
     assert window.close()
     assert not settings.contains("session/contents")
 
@@ -263,7 +263,7 @@ def test_rejected_close_keeps_current_document(
         elif operation == "open":
             filename = tmp_path / "other.bin"
             filename.write_bytes(b"other")
-            assert not window.openDocument(filename)
+            assert not window.openFile(filename)
         else:
             assert not window.restoreSession()
         assert window.activeDocument() is current
@@ -292,9 +292,9 @@ def test_close_detaches_view_before_closing_document(
         destroy(view)
 
     monkeypatch.setattr(window, "destroyDocumentView", detach)
-    assert window.closeDocument()
+    assert window.closeView()
     assert document.close_calls == 1
-    assert window.closeDocument()
+    assert window.closeView()
     assert destroyed == [view]
 
 
