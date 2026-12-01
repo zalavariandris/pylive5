@@ -727,15 +727,16 @@ class ComputedGraphModel(AbstractDAGModel):
                         return "🕸️"
                     
             case Qt.ItemDataRole.EditRole:
-                match status:
-                    case FailedStatus():
-                        return f"💥{type(status.reason).__name__}: {status.reason}"
-                    case RunningStatus():
-                        return "🧠 running..."
-                    case SucceededStatus():
-                        return f"✨ {status.value!r}"
-                    case DirtyStatus():
-                        return "🕸️"
+                return status
+                # match status:
+                #     case FailedStatus():
+                #         return f"💥{type(status.reason).__name__}: {status.reason}"
+                #     case RunningStatus():
+                #         return "🧠 running..."
+                #     case SucceededStatus():
+                #         return f"✨ {status.value!r}"
+                #     case DirtyStatus():
+                #         return "🕸️"
                     
             case Qt.ItemDataRole.ForegroundRole:
                 match status:
