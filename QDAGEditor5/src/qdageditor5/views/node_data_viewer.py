@@ -123,5 +123,5 @@ class NodeDataViewer(QWidget):
         if node is None:
             self._display_widget.display("- no selection -")
             return
-        data = self._model.nodeData(node, self._column, Qt.ItemDataRole.DisplayRole) if self._model is not None else None
+        data = self._model.nodeData(node, self._column, Qt.ItemDataRole.EditRole) if self._model is not None else None
         self._display_widget.display(data)

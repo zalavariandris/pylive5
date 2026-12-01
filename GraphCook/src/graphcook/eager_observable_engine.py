@@ -145,7 +145,8 @@ def _execute_graph(
     resolved_operators: dict[OperatorHandle, Callable],
     *,
     cache: MemoryCache[NodeId, Any],
-    callback: Callable[[NodeId, NodeStatus], None]
+    callback: Callable[[NodeId, NodeStatus], None],
+    nodes: Iterable[NodeId] = (),   # empty = whole graph
 ) -> ExecutionResult:
     """execute the plan.
 
@@ -156,15 +157,15 @@ def _execute_graph(
                 This will mutate(!) the cache with the results of executed nodes.
                 todo: do not mutate the cache directly; consider updating the cache wiith the returned results.
         callback: A callback function to report node status updates.
+        nodes: Nodes to execute together with their ancestors. Empty means the whole graph.
 
     Returns:
         A dictionary mapping node IDs to their execution results.
     """
-    print("Execute node: resolved graph", len([node for node in resolved_graph.nodes()]))
     memo: dict[NodeId, Any] = {}
-    for current in topological_sort(resolved_graph):
+    for current in topological_sort(resolved_graph, *nodes):
         callback(current, RunningStatus())
-        
+
         # check cache before executing operator
         if current in cache:
             memo[current] = cache[current]
@@ -183,7 +184,6 @@ def _execute_graph(
             raise NodeExecutionError(current, exc) from exc
 
         # resolve inputs
-        
         kwargs = attributes['kwargs']
         assert isinstance(kwargs, dict)
         # Links are authoritative for connected inputs, including after
@@ -207,7 +207,7 @@ def _execute_graph(
             memo[current] = result
             cache.save(current, result)
             callback(current, SucceededStatus(value=result, duration_seconds=duration_seconds))
-    
+
     return {node: memo[node] for node in memo}
 
 

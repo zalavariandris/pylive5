@@ -1,30 +1,21 @@
-from abc import abstractmethod
 import asyncio
-from copy import copy
 from dataclasses import dataclass
 from inspect import Parameter
-from textwrap import dedent
-from typing import Any, Callable, Iterable, Mapping, Iterable, Literal, TypedDict, cast
-from typing import TypedDict
-from typing import Any, Callable, Self
+from typing import Any, Callable, Iterable, Mapping, TypedDict, cast
 from threading import Thread
 from queue import Queue
-import concurrent.futures
 import json
-import logging
 
 
 from unique_names_generator import get_random_name
 
 from qtpy.QtCore import (
-    QAbstractItemModel, QPointF, QSize, Qt, QObject, QSettings,
+    QPointF, QSize, Qt, QObject, QSettings,
     QStringListModel, Signal, Slot
 )
-from qtpy.QtGui import (
-    QColor, QTextDocument, QContextMenuEvent
-)
+from qtpy.QtGui import QTextDocument
 from qtpy.QtWidgets import (
-    QFrame, QGridLayout, QListView, QStackedLayout, QStackedWidget,
+    QFrame, QListView,
     QStatusBar, QTabWidget, QVBoxLayout, QWidget, QSplitter
 )
 
@@ -37,7 +28,6 @@ from qdageditor5.core.inspector_roles import InspectorRoles
 from qdageditor5.models.abstract_dag_model import (
     AbstractDAGModel, 
     NodeName,
-    CellIdx,
     InletName,
     OutletName,
     DirectionalLinkId
@@ -46,13 +36,9 @@ from qdageditor5.models.abstract_dag_model import (
 from concurrent.futures import Future
 
 from qdageditor5.models.graph_selection_model import GraphSelectionModel
-# from qdageditor5.views.directional_graph_view_5 import DirectionalGraphView5
 from qdageditor5.views.graph_view_with_inspector import GraphViewWithInspector
 from qdageditor5.views.node_data_viewer import NodeDataViewer
-from qdageditor5.models.graph_selection_model import GraphSelectionModel
 
-from myqtx.widgets.displaywidget import DisplayWidget
-from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.logview import LogView
 from myqtx.widgets.console import PythonConsole
@@ -60,9 +46,8 @@ from myqtx.widgets.console import PythonConsole
 from QtScriptEditorAdvanced import ScriptEditAdvanced
 
 from graphcook.core.cache import MemoryCache
-from graphcook.core.graph import Graph, Link
+from graphcook.core.graph import Graph, Link, descendants
 from graphcook.core.execution_status import (
-    ExecutionStatus, 
     DirtyStatus, 
     RunningStatus, 
     SucceededStatus, 
@@ -71,30 +56,45 @@ from graphcook.core.execution_status import (
 from graphcook.eager_observable_engine import (
     OperatorHandle,
     NodeId,
-    OPERATOR_ATTRIBUTE,
     _execute_provider, 
     _execute_graph,
     NodeStatus,
-    ProviderStatus,
     NodeExecutionError,
-    ExecutionResult
 )
 from graphcook.eager_observable_engine import OperatorSignature
 
 
-from myutils.source_diff import ast_functions_diff, FunctionsDiff
+from myutils.source_diff import ast_functions_diff
 
 from rich.console import Console
 from rich.markup import escape
 
 
-worker_logger = logging.getLogger("graphcook.worker")
 console = Console(stderr=True, force_terminal=True)
 
 
 class _NodeConfig(TypedDict):
     __operator__: OperatorHandle
     kwargs: dict[str, Any]
+
+
+def format_error(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def dirty_nodes(graph: Graph[NodeId, _NodeConfig], changed: Iterable[NodeId]) -> set[NodeId]:
+    """The changed nodes and everything downstream of them. Unknown nodes are ignored."""
+    existing = set(graph.nodes())
+    dirty: set[NodeId] = set()
+    for node in changed:
+        if node in existing:
+            dirty |= {node, *descendants(graph, node)}
+    return dirty
+
+
+def copy_graph(graph: Graph[NodeId, _NodeConfig]) -> Graph[NodeId, _NodeConfig]:
+    """Copy structure and kwargs dicts; the kwarg values themselves are shared."""
+    return deserialize_graph(serialize_graph(graph))
 
 
 ########################
@@ -117,6 +117,8 @@ class Evaluation:
     signatures: dict[OperatorHandle, OperatorSignature]
     statuses: dict[NodeId, NodeStatus]
     error: str | None = None
+    # Nodes whose cached results were dropped by a script change.
+    invalidated: frozenset[NodeId] = frozenset()
 
 
 ############
@@ -125,36 +127,64 @@ class Evaluation:
 
 
 class EagerExecutor:
-    def __init__(self)->None:
-        # internal state?
+    def __init__(self) -> None:
         self._source: str = "" # hold the current script to compare against new submissions
         self._loaded: str | None = None # script the current operators come from
         self._operators: dict[OperatorHandle, Callable] = dict()
         self._signatures: dict[OperatorHandle, OperatorSignature] = dict()
         self.cache = MemoryCache[NodeId, Any]()
 
-        # computed
-        self._node_statuses: dict[NodeId, NodeStatus] = dict()
+    def evaluate(self, snapshot: Snapshot, targets: Iterable[NodeId] | None = None) -> Evaluation:
+        """Reload the script if it changed, then run the targets and their ancestors.
 
-    def evaluate(self, snapshot: Snapshot) -> Evaluation:
-        """Reload the script if it changed, then run the graph."""
+        `targets=None` runs the whole graph, an empty `targets` runs no node at all."""
+        invalidated: frozenset[NodeId] = frozenset()
         if snapshot.script != self._loaded:
-            self._loaded = None
             try:
-                self.execute_script(snapshot.script)
+                invalidated = self._reload_script(snapshot.script, snapshot.graph)
             except Exception as exc:
                 console.print_exception(show_locals=False, max_frames=8)
-                return Evaluation({}, {}, f"{type(exc).__name__}: {exc}")
-            self._loaded = snapshot.script
+                return Evaluation({}, {}, format_error(exc))
 
         signatures = dict(self._signatures)
+        if targets is None:
+            roots: tuple[NodeId, ...] = ()  # no roots means the whole graph
+        else:
+            roots = tuple(targets)
+            if not roots:
+                return Evaluation(signatures, {}, invalidated=invalidated)
+
         try:
-            statuses = self.execute_subgraph(snapshot.graph)
+            statuses = self.execute_subgraph(snapshot.graph, roots)
         except Exception as exc:
             # The script loaded fine, so its signatures must still be delivered.
             console.print_exception(show_locals=False, max_frames=8)
-            return Evaluation(signatures, {}, f"{type(exc).__name__}: {exc}")
-        return Evaluation(signatures, statuses)
+            return Evaluation(signatures, {}, format_error(exc), invalidated)
+        return Evaluation(signatures, statuses, invalidated=invalidated)
+
+    def _revisions(self) -> dict[OperatorHandle, int]:
+        return {handle: signature.revision for handle, signature in self._signatures.items()}
+
+    def _reload_script(self, script: str, graph: Graph[NodeId, _NodeConfig]) -> frozenset[NodeId]:
+        """Load the script and drop the cache of nodes whose operator changed, and of their descendants.
+
+        Raises when the script fails to load."""
+        before = self._revisions()
+        self._loaded = None
+        self.execute_script(script)
+        self._loaded = script
+
+        after = self._revisions()
+        changed_operators = {
+            handle for handle in before.keys() | after.keys()
+            if before.get(handle) != after.get(handle)
+        }
+        dirty = dirty_nodes(graph, (
+            node for node in graph.nodes()
+            if graph.node(node)["__operator__"] in changed_operators
+        ))
+        self.delete_cache(dirty)
+        return frozenset(dirty)
 
     def execute_script(
         self, script: str
@@ -191,13 +221,13 @@ class EagerExecutor:
     def execute_subgraph(
         self,
         subgraph: Graph[NodeId, _NodeConfig],
+        targets: tuple[NodeId, ...] = (),
     ) -> dict[NodeId, NodeStatus]:
-        statuses: dict[NodeId, NodeStatus] = {
-            node: DirtyStatus() for node in subgraph.nodes()
-        }
+        """Run the targets and their ancestors and report only the nodes that ran.
 
-        # Recompute each run until invalidation is connected.
-        self.cache.clear()
+        Nodes blocked by a failed ancestor, or outside the request, are not reported:
+        their dirtiness is owned by the session."""
+        statuses: dict[NodeId, NodeStatus] = {}
 
         def record_status(node: NodeId, status: NodeStatus) -> None:
             statuses[node] = status
@@ -208,18 +238,25 @@ class EagerExecutor:
                 self._operators,
                 cache=self.cache,
                 callback=record_status,
+                nodes=targets,
             )
         except NodeExecutionError:
             # The callback already recorded FailedStatus.
-            # Nodes not reached remain DirtyStatus.
             pass
 
-        self._node_statuses = statuses
         return statuses
+
+    def delete_cache(self, nodes: Iterable[NodeId]) -> None:
+        for node in nodes:
+            self.cache.remove(node)
+
+
+ExecutorTask = Callable[[EagerExecutor], Any]
+TaskQueue = Queue[tuple[Future, ExecutorTask | None]]
 
 
 class ExecutorWorker(Thread):
-    def __init__(self, tasks: Queue[tuple[Future, Callable[[EagerExecutor], Any]]])->None:
+    def __init__(self, tasks: TaskQueue) -> None:
         super().__init__()
         self._tasks = tasks
 
@@ -246,16 +283,22 @@ class ExecutorWorker(Thread):
 
 
 class ExecutorClient:
-    def __init__(self, tasks: Queue[tuple[Future, Callable[[EagerExecutor], Any]]]) -> None:
+    def __init__(self, tasks: TaskQueue) -> None:
         self._tasks = tasks
 
-    async def submit(self, process: Callable[[EagerExecutor], Any]) -> Any:
+    async def submit(self, process: ExecutorTask) -> Any:
         future = Future[Any]()
         self._tasks.put((future, process))
         return await asyncio.wrap_future(future)
 
-    async def evaluate(self, snapshot: Snapshot) -> Evaluation:
-        return await self.submit(lambda executor: executor.evaluate(snapshot))
+    async def evaluate(self, snapshot: Snapshot, targets: Iterable[NodeId] | None = None) -> Evaluation:
+        roots = None if targets is None else tuple(targets)
+        return await self.submit(lambda executor: executor.evaluate(snapshot, roots))
+
+    def delete_cache(self, nodes: Iterable[NodeId]) -> None:
+        """Fire and forget. Tasks run in order, so this lands before any later evaluation."""
+        nodes = tuple(nodes)
+        self._tasks.put((Future(), lambda executor: executor.delete_cache(nodes)))
 
 
 #################
@@ -572,8 +615,8 @@ class ComputedGraphModel(AbstractDAGModel):
         self._catalog: dict[OperatorHandle, OperatorSignature] = {}
         self._signatures: dict[NodeName, OperatorSignature | None] = {}
         self._statuses: dict[NodeName, NodeStatus] = {}
-        self._pending_nodes: tuple[NodeName, ...] = ()
-        self._pending_targets: tuple[NodeName, ...] = ()
+        self._nodes_being_added: tuple[NodeName, ...] = ()
+        self._nodes_being_removed: tuple[NodeName, ...] = ()
         # Last inlet list per node, to tell whether a source reset matters here.
         self._inlet_names: dict[NodeName, tuple[InletName, ...]] = {
             node: tuple(source.inlets(node)) for node in source.nodes()
@@ -593,33 +636,30 @@ class ComputedGraphModel(AbstractDAGModel):
 
     # FORWARDING
     def _before_add_nodes(self, nodes: Iterable[NodeName]) -> None:
-        self._pending_nodes = tuple(nodes)
-        self._beginAddNodes(list(self._pending_nodes))
+        self._nodes_being_added = tuple(nodes)
+        self._beginAddNodes(list(self._nodes_being_added))
 
     def _after_add_nodes(self, *_args: object) -> None:
-        for node in self._pending_nodes:
+        for node in self._nodes_being_added:
             self._signatures[node] = self._catalog.get(self._source.operator(node))
             self._inlet_names[node] = tuple(self.inlets(node))
         self._endAddNodes()
 
     def _before_remove_nodes(self, nodes: Iterable[NodeName]) -> None:
-        self._pending_nodes = tuple(nodes)
-        self._beginRemoveNodes(self._pending_nodes)
+        self._nodes_being_removed = tuple(nodes)
+        self._beginRemoveNodes(self._nodes_being_removed)
 
     def _after_remove_nodes(self, *_args: object) -> None:
-        for node in self._pending_nodes:
+        for node in self._nodes_being_removed:
             self._signatures.pop(node, None)
             self._statuses.pop(node, None)
             self._inlet_names.pop(node, None)
         self._endRemoveNodes()
 
     def _before_add_links(self, links: Iterable[DirectionalLinkId]) -> None:
-        self._pending_targets = tuple(dict.fromkeys(link[2] for link in links))
         self._beginAddLinks(links)
 
     def _after_add_links(self, *_args: object) -> None:
-        for node in self._pending_targets:
-            self._inlet_names[node] = tuple(self.inlets(node))
         self._endAddLinks()
 
     def _before_remove_links(self, links: Iterable[DirectionalLinkId]) -> None:
@@ -669,6 +709,7 @@ class ComputedGraphModel(AbstractDAGModel):
     def nodeData(self, node: NodeName, column: int, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
         if column == 0:
             return self._source.nodeData(node, 0, role)
+        
         if column != 1:
             return None
 
@@ -684,6 +725,18 @@ class ComputedGraphModel(AbstractDAGModel):
                         return f"✨ {status.value!r}"
                     case DirtyStatus():
                         return "🕸️"
+                    
+            case Qt.ItemDataRole.EditRole:
+                match status:
+                    case FailedStatus():
+                        return f"💥{type(status.reason).__name__}: {status.reason}"
+                    case RunningStatus():
+                        return "🧠 running..."
+                    case SucceededStatus():
+                        return f"✨ {status.value!r}"
+                    case DirtyStatus():
+                        return "🕸️"
+                    
             case Qt.ItemDataRole.ForegroundRole:
                 match status:
                     case FailedStatus():
@@ -749,6 +802,10 @@ class ComputedGraphModel(AbstractDAGModel):
         return self._source.removeNodes(nodes)
 
     def addLinks(self, links: Iterable[DirectionalLinkId]) -> bool:
+        links = tuple(links)
+        # Check against this model's inlets, which include the declared ones the source doesn't know.
+        for link in links:
+            self._validateNewLink(link)
         return self._source.addLinks(links)
 
     def removeLinks(self, links: Iterable[DirectionalLinkId]) -> bool:
@@ -799,9 +856,7 @@ class GraphDocument(QObject):
         return EngineConfig(self.script.toPlainText(), self.graph.toPlainGraph())
 
     def snapshot(self) -> Snapshot:
-        # Copies structure and kwargs dicts; the values themselves are shared.
-        graph = serialize_graph(self.graph.toPlainGraph())
-        return Snapshot(self.script.toPlainText(), deserialize_graph(graph))
+        return Snapshot(self.script.toPlainText(), copy_graph(self.graph.toPlainGraph()))
 
 
 ###########
@@ -854,7 +909,7 @@ class Scheduler(QObject):
                 result = await self._evaluate(self._take_snapshot())
             except Exception as exc:
                 if not self._closed:
-                    self.failed.emit(f"{type(exc).__name__}: {exc}")
+                    self.failed.emit(format_error(exc))
             else:
                 if not self._dirty and not self._closed:
                     self.finished.emit(result)
@@ -872,17 +927,62 @@ class ExecutionSession(QObject):
         self.graph = ComputedGraphModel(document.graph, parent=self)
         self.operators = QStringListModel(self)
         self._closed = False
+        self._current: NodeId | None = None
 
-        tasks: Queue[tuple[Future, Callable[[EagerExecutor], Any]]] = Queue()
+        tasks: TaskQueue = Queue()
         self._worker = ExecutorWorker(tasks)
         self._client = ExecutorClient(tasks)
         self._worker.start()
 
-        self._scheduler = Scheduler(document.snapshot, self._client.evaluate, parent=self)
+        self._scheduler = Scheduler(document.snapshot, self._evaluate, parent=self)
         self._scheduler.started.connect(self._report_started)
         self._scheduler.finished.connect(self._apply)
         self._scheduler.failed.connect(self._report_failure)
-        document.edited.connect(self._scheduler.request)
+
+        graph = document.graph
+        self._bindings = (
+            (document.edited, self._scheduler.request),
+            (graph.nodesRemoved, self._on_nodes_removed),
+            (graph.inletDataChanged, self._on_inlet_data_changed),
+            (graph.linksAdded, self._on_links_changed),
+            (graph.linksRemoved, self._on_links_changed),
+        )
+        for signal, slot in self._bindings:
+            signal.connect(slot)
+
+    def _invalidate(self, nodes: Iterable[NodeName]) -> None:
+        """Mark nodes and their descendants dirty and drop their cached results."""
+        graph = self.document.graph.toPlainGraph()
+        dirty = dirty_nodes(graph, (NodeId(str(name)) for name in nodes))
+        if not dirty:
+            return
+        self._client.delete_cache(dirty)
+        for node in dirty:
+            self.graph.setStatus(node.id, DirtyStatus())
+
+    def _on_inlet_data_changed(self, node: NodeName, *_args: object) -> None:
+        self._invalidate([node])
+
+    def _on_links_changed(self, links: tuple[DirectionalLinkId, ...]) -> None:
+        self._invalidate(link[2] for link in links)
+
+    def _on_nodes_removed(self, nodes: tuple[NodeName, ...]) -> None:
+        # Downstream nodes were already invalidated when the node's links were removed.
+        self._client.delete_cache(NodeId(str(node)) for node in nodes)
+
+    def setCurrentNode(self, node: NodeName | None, *_args: object) -> None:
+        """Execute the graph with the current node as the root; with no current node, execute nothing."""
+        current = NodeId(str(node)) if node is not None else None
+        if current == self._current:
+            return
+        self._current = current
+        self._scheduler.request()
+
+    async def _evaluate(self, snapshot: Snapshot) -> Evaluation:
+        # The script is still loaded without a current node, so signatures stay available.
+        current = self._current
+        targets = (current,) if current in set(snapshot.graph.nodes()) else ()
+        return await self._client.evaluate(snapshot, targets)
 
     def run(self) -> None:
         self._scheduler.request()
@@ -892,7 +992,8 @@ class ExecutionSession(QObject):
         if self._closed:
             return
         self._closed = True
-        self.document.edited.disconnect(self._scheduler.request)
+        for signal, slot in self._bindings:
+            signal.disconnect(slot)
         self._scheduler.close()
         self._worker.close()
 
@@ -908,15 +1009,23 @@ class ExecutionSession(QObject):
         )
         self.graph.setSignatures(result.signatures)
 
+        for node_id in result.invalidated:
+            self.graph.setStatus(node_id.id, DirtyStatus())
+
         error = result.error
         for node_id, status in result.statuses.items():
             self.graph.setStatus(node_id.id, status)
             if error is None and isinstance(status, FailedStatus):
                 error = f"Execution stopped: {status.reason}"
 
-        self.statusChanged.emit(
-            error or "Graph executed successfully", error is not None
-        )
+        self.statusChanged.emit(self._summary(error), error is not None)
+
+    def _summary(self, error: str | None) -> str:
+        if error is not None:
+            return error
+        if self._current is None:
+            return "Select a node to execute it"
+        return "Graph executed successfully"
 
 
 ########
@@ -952,7 +1061,7 @@ class EagerEngineView(QWidget):
         self.console = PythonConsole()
 
         self.resize(1300, 700)
-        self.__simple_layout()
+        self._simple_layout()
 
     def session(self) -> ExecutionSession | None:
         return self._session
@@ -962,6 +1071,13 @@ class EagerEngineView(QWidget):
         if session is self._session:
             return
 
+        self._detach_session()
+        self._session = session
+        self._show_session(session)
+        if session is not None:
+            self._attach_session(session)
+
+    def _detach_session(self) -> None:
         if self._session is not None:
             self._session.statusChanged.disconnect(self._show_status)
 
@@ -970,7 +1086,8 @@ class EagerEngineView(QWidget):
         if previous_selection is not None:
             previous_selection.deleteLater()
 
-        self._session = session
+    def _show_session(self, session: ExecutionSession | None) -> None:
+        """Point every widget at the session's models, or clear them when there is none."""
         document = session.document if session is not None else None
         graph = session.graph if session is not None else None
 
@@ -986,18 +1103,21 @@ class EagerEngineView(QWidget):
         self.graph_edit.inspector.setModel(graph)
         self.output_viewer.setModel(graph)
 
-        if session is not None:
-            # Replace the views' automatic selections with one shared selection.
-            default_selections = (
-                self.graph_edit.inspector.selectionModel(), self.output_viewer.selectionModel(),
-            )
-            self._setSelectionModel(GraphSelectionModel(session.graph, parent=self))
-            for selection in default_selections:
-                if selection is not None:
-                    selection.deleteLater()
+    def _attach_session(self, session: ExecutionSession) -> None:
+        # Replace the views' automatic selections with one shared selection.
+        default_selections = (
+            self.graph_edit.inspector.selectionModel(), self.output_viewer.selectionModel(),
+        )
+        selection = GraphSelectionModel(session.graph, parent=self)
+        self._setSelectionModel(selection)
+        for default_selection in default_selections:
+            if default_selection is not None:
+                default_selection.deleteLater()
 
-            session.statusChanged.connect(self._show_status)
-            session.run()
+        session.statusChanged.connect(self._show_status)
+        selection.currentNodeChanged.connect(session.setCurrentNode)
+        session.setCurrentNode(selection.currentNode())
+        session.run()
 
     def _setSelectionModel(self, selection_model: GraphSelectionModel | None) -> None:
         self._graphselection = selection_model
@@ -1008,7 +1128,7 @@ class EagerEngineView(QWidget):
     def statusBar(self):
         return self.statusbar
 
-    def __docking_layout(self):
+    def _docking_layout(self):
         # Docking layout
         def _create_dock(
             title: str,
@@ -1079,7 +1199,7 @@ class EagerEngineView(QWidget):
             """
         )
 
-    def __simple_layout(self):
+    def _simple_layout(self):
         gap = 4
         main_layout = QVBoxLayout()
         self.setLayout(main_layout)
