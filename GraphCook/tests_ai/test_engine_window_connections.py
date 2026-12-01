@@ -57,7 +57,7 @@ def window(qtbot: QtBot, qt_loop: QEventLoop) -> editor.EagerEngineView:
 
 def test_window_without_model_has_no_active_document_actions(window: editor.EagerEngineView) -> None:
     assert window.model() is None
-    assert window.graphselection is None
+    assert window._graphselection is None
     assert not window.script_edit.isEnabled()
     for action in (
         window._execute_script_action, window._execute_graph_action,
@@ -77,7 +77,7 @@ def test_replacement_and_detachment_rebind_all_views_and_selections(
 ) -> None:
     first, second = make_model("first"), make_model("second")
     window.setModel(first)
-    selection = window.graphselection
+    selection = window._graphselection
     assert selection is not None
     assert window.inspector.selectionModel() is selection
     assert window.output_viewer.selectionModel() is selection
@@ -92,15 +92,15 @@ def test_replacement_and_detachment_rebind_all_views_and_selections(
     assert window.graph_edit._model is second.graph_model
     assert window.inspector.model() is second.graph_model
     assert window.output_viewer.model() is second.graph_model
-    assert window.graphselection is not selection
-    assert window.graphselection.model() is second.graph_model
+    assert window._graphselection is not selection
+    assert window._graphselection.model() is second.graph_model
     assert window.inspector._current_node is None
     assert window.document_actions.document() is second
     assert second.path is None
     assert first.path == tmp_path / "first.cook.json"
     assert first.worker.is_alive()  # setModel only detaches a caller-owned model.
 
-    window.graphselection.selectNode("second")
+    window._graphselection.selectNode("second")
     assert window.inspector._current_node == "second"
     window.setModel(None)
     assert window.script_edit.document() is window._empty_script
@@ -109,7 +109,7 @@ def test_replacement_and_detachment_rebind_all_views_and_selections(
     assert window.graph_edit._model is None
     assert window.inspector.model() is None
     assert window.output_viewer.model() is None
-    assert window.graphselection is None
+    assert window._graphselection is None
     assert window.document_actions.document() is None
     assert window.inspector.selectionModel() is None
     assert window.output_viewer.selectionModel() is None

@@ -283,20 +283,25 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
         src, outlet, dst, inlet = link
         return dst, inlet
 
+    def _validateNewLink(self, link: DirectionalLinkId) -> None:
+        u, out_, v, in_ = link
+        if u not in self.nodes():
+            raise ValueError(f"Source node {u!r} does not exist in the model.")
+        if out_ not in self.outlets(u):
+            raise ValueError(f"Outlet {out_!r} does not exist for source node {u!r}.")
+        if v not in self.nodes():
+            raise ValueError(f"Target node {v!r} does not exist in the model.")
+        if in_ not in self.inlets(v):
+            raise ValueError(f"Inlet {in_!r} does not exist for target node {v!r}.")
+
+
     def _beginAddLinks(self, links: Iterable[DirectionalLinkId]) -> None:
         """Begin the process of adding multiple links at once.
         Raises ValueError if any of the links already exist in the model."""
         assert len(self._message_queue) == 0, "Message queue should be empty before inserting cells."
         new_links = tuple(links)
-        for u, out_, v, in_ in new_links:
-            if u not in self.nodes():
-                raise ValueError(f"Source node {u} does not exist in the model.")
-            if out_ not in self.outlets(u):
-                raise ValueError(f"Outlet {out_} does not exist for source node {u}.")
-            if v not in self.nodes():
-                raise ValueError(f"Target node {v} does not exist in the model.")
-            if in_ not in self.inlets(v):
-                raise ValueError(f"Inlet {in_} does not exist for target node {v}.")
+        for link in new_links:
+            self._validateNewLink(link)
 
         msg = AddLinkMessage(new_links)
         self._message_queue.append(msg)

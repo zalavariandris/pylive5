@@ -56,7 +56,7 @@ from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.logview import LogView
 from myqtx.widgets.console import PythonConsole
-from myqtx.widgets.abstract_document_window import AbstractDocumentWindow
+
 from QtScriptEditorAdvanced import ScriptEditAdvanced
 
 from graphcook.core.changes import ObservableValue
@@ -800,7 +800,7 @@ class EagerEngineModel(QObject):
         return self.graph_model.addNode(handle, signature)
 
     @asyncSlot()
-    async def execute_script(self) -> None:
+    async def _evaluate_script(self) -> None:
         if self._closed or self._executing:
             return
 
@@ -845,7 +845,7 @@ class EagerEngineModel(QObject):
             self._executing = False
 
     @asyncSlot()
-    async def execute_graph(self) -> None:
+    async def _run_graph(self) -> None:
         if self._closed or self._executing:
             return
 
@@ -916,7 +916,7 @@ class EagerEngineModel(QObject):
             while self._script_pending or self._graph_pending:
                 if self._script_pending:
                     self._script_pending = False
-                    await self.execute_script()
+                    await self._evaluate_script()
 
                     if self._script_pending:
                         continue
@@ -924,7 +924,7 @@ class EagerEngineModel(QObject):
                 if self._graph_pending:
                     self._graph_pending = False
                     if self._script_valid:
-                        await self.execute_graph()
+                        await self._run_graph()
         finally:
             self._draining = False
 
@@ -933,10 +933,12 @@ class EagerEngineView(QWidget):
     def __init__(self) -> None:
         super().__init__()
 
+        # model
         self._engine_model: EagerEngineModel | None = None
-        self._model_connections: list[tuple[SignalInstance, Callable]] = []
-        self.graphselection: GraphSelectionModel | None = None
+        self._graphselection: GraphSelectionModel | None = None
         self._empty_script = QTextDocument(self)
+
+        self._model_connections: list[tuple[SignalInstance, Callable]] = []
         
         # views
         self.script_edit = ScriptEditAdvanced()
@@ -953,16 +955,8 @@ class EagerEngineView(QWidget):
         self.output_viewer.setDisplayColumn(1)
 
         self.statusbar = QStatusBar()
-
-        # setup logging
         self.log_view = LogView()
         self.console = PythonConsole()
-
-        # actions
-        # self._execute_script_action = QAction("execute script", self)
-        # self._execute_script_action.triggered.connect(self._execute_script)
-        # self._execute_graph_action = QAction("execute graph", self)
-        # self._execute_graph_action.triggered.connect(self._execute_graph)
 
         self.resize(1300, 700)
         self.__simple_layout()
@@ -984,7 +978,7 @@ class EagerEngineView(QWidget):
             signal.disconnect(slot)
         self._model_connections.clear()
 
-        previous_selection = self.graphselection
+        previous_selection = self._graphselection
         self._setSelectionModel(None)
         if previous_selection is not None:
             previous_selection.deleteLater()
@@ -1019,14 +1013,14 @@ class EagerEngineView(QWidget):
             for signal, slot in self._model_connections:
                 signal.connect(slot)
 
-            # self._execute_script_action.setEnabled(True)
-            # self._execute_graph_action.setEnabled(True)
+            model.request_script_execution()
+            model.request_graph_execution()
 
     def _setSelectionModel(self, selection_model: GraphSelectionModel | None) -> None:
-        self.graphselection = selection_model
-        self.graph_edit.setSelectionModel(self.graphselection)
-        self.graph_edit.inspector.setSelectionModel(self.graphselection)
-        self.output_viewer.setSelectionModel(self.graphselection)
+        self._graphselection = selection_model
+        self.graph_edit.setSelectionModel(self._graphselection)
+        self.graph_edit.inspector.setSelectionModel(self._graphselection)
+        self.output_viewer.setSelectionModel(self._graphselection)
 
     def statusBar(self):
         return self.statusbar
@@ -1174,45 +1168,45 @@ class EagerEngineView(QWidget):
         status_bar.showMessage(message)
 
 
-class MainWindow(AbstractDocumentWindow[EagerEngineModel]):
-    file_filter = "GraphCook documents (*.cook.json)"
-
-    def serializeDocumentModel(self, document: EagerEngineModel) -> bytes:
-        config = EngineConfig(
-            document.script_model.toPlainText(),
-            document.graph_model.toPlainGraph(),
-        )
-        return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
-
-    def deserializeDocumentModel(self, data: bytes | None) -> EagerEngineModel:
-        if data is None:
-            return EagerEngineModel()
-        config = EngineConfig.from_dict(json.loads(data.decode("utf-8")))
-        return EagerEngineModel(config)
-
-    def destroyDocumentModel(self, document: EagerEngineModel) -> None:
-        document.close()
-        document.deleteLater()
-
-    def createDocumentView(self, document: EagerEngineModel) -> EagerEngineView:
-        view = EagerEngineView()
-        try:
-            view.setModel(document)
-            document.request_script_execution()
-        except Exception:
-            self.destroyDocumentView(view)
-            raise
-        return view
-
-    def destroyDocumentView(self, view: QWidget) -> None:
-        if isinstance(view, EagerEngineView):
-            view.setModel(None)
-        super().destroyDocumentView(view)
-
-
 if __name__ == "__main__":
     import sys
     from qtpy.QtWidgets import QApplication
+    from myqtx.widgets.abstract_document_window import AbstractDocumentWindow
+
+
+    class MainWindow(AbstractDocumentWindow[EagerEngineModel]):
+        file_filter = "GraphCook documents (*.cook.json)"
+
+        def deserializeDocumentModel(self, data: bytes | None) -> EagerEngineModel:
+            if data is None:
+                return EagerEngineModel()
+            config = EngineConfig.from_dict(json.loads(data.decode("utf-8")))
+            return EagerEngineModel(config)
+
+        def createDocumentView(self, document: EagerEngineModel) -> EagerEngineView:
+            view = EagerEngineView()
+            try:
+                view.setModel(document)
+            except Exception:
+                self.destroyDocumentView(view)
+                raise
+            return view
+
+        def serializeDocumentModel(self, document: EagerEngineModel) -> bytes:
+            config = EngineConfig(
+                document.script_model.toPlainText(),
+                document.graph_model.toPlainGraph(),
+            )
+            return json.dumps(config.asdict(), indent=2, ensure_ascii=False).encode("utf-8")
+
+        def destroyDocumentModel(self, document: EagerEngineModel) -> None:
+            document.close()
+            document.deleteLater()
+
+        def destroyDocumentView(self, view: QWidget) -> None:
+            if isinstance(view, EagerEngineView):
+                view.setModel(None)
+            view.deleteLater()
 
     app = QApplication(sys.argv)
     loop = QEventLoop(app)

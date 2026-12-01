@@ -94,20 +94,6 @@ class PlaceholderWidget(QWidget):
             button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.layout().addWidget(button)
 
-    # def setup_buttons_from_actions(self, actions: Iterable[QAction]) -> None:
-    #     for action in actions:
-    #         if action.isSeparator():
-    #             continue
-    #         button = QToolButton(self)
-    #         button.setDefaultAction(action)
-    #         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-    #         # button.setMinimumWidth(180)
-    #         button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-    #         if menu := action.menu():
-    #             button.setMenu(menu)
-    #             button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-    #         self.layout().addWidget(button)
-
 
 class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=_AbstractQObjectMeta):
     """File actions and session persistence for one active document.
@@ -168,26 +154,31 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=_AbstractQOb
 
         self._content_layout.addWidget(self._placeholder)
 
+    @abstractmethod
     def deserializeDocumentModel(self, data: bytes | None) -> DocumentT:
         """Create a model; None requests a new, empty document."""
         raise NotImplementedError()
 
-    def serializeDocumentModel(self, document: DocumentT) -> bytes:
-        raise NotImplementedError()
-
-    def destroyDocumentModel(self, document: DocumentT) -> None:
-        raise NotImplementedError()
-
+    @abstractmethod
     def createDocumentView(self, document: DocumentT) -> QWidget:
         """Return a view bound to document; clean up partial widgets on failure."""
         raise NotImplementedError
 
+    @abstractmethod
+    def serializeDocumentModel(self, document: DocumentT) -> bytes:
+        raise NotImplementedError()
+
+    @abstractmethod
+    def destroyDocumentModel(self, document: DocumentT) -> None:
+        raise NotImplementedError()
+
+    @abstractmethod
     def destroyDocumentView(self, view: QWidget) -> None:
         """Release view resources without closing its document.
 
         Overrides can detach bindings, then call super() to schedule deletion.
         """
-        view.deleteLater()
+        raise NotImplementedError()
 
     def activeDocument(self) -> DocumentEntry[DocumentT] | None:
         return self._active_document
