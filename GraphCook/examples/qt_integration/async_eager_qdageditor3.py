@@ -61,6 +61,9 @@ from graphcook.eager_observable_engine import (
     NodeStatus,
     NodeExecutionError,
 )
+from graphcook.core.execution_status import (
+    SucceededStatus, FailedStatus, DirtyStatus, RunningStatus
+)
 from graphcook.eager_observable_engine import OperatorSignature
 
 
@@ -1032,9 +1035,39 @@ class ExecutionSession(QObject):
 ########
 # VIEW #
 ########
+from qdageditor5.views.node_data_viewer import NodeDataViewerDelegate
+from myqtx.widgets import DisplayWidget
+from graphcook.core.execution_status import SucceededStatus, FailedStatus, DirtyStatus, RunningStatus
+class EagerNodeDataDelegate(NodeDataViewerDelegate):
+    """Creates, fills and destroys the editor that displays a node's data."""
 
+    def createEditor(
+        self, parent: QWidget | None, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> DisplayWidget:
+        return DisplayWidget(parent)
 
-class EagerEngineView(QWidget):
+    def setEditorData(
+        self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> None:
+        status = model.nodeData(node, column, Qt.ItemDataRole.EditRole)
+        match status:
+            case SucceededStatus() as success:
+                editor.display(success.value)
+            case FailedStatus() as failed:
+                editor.display(failed.reason)
+            case _:
+                ...
+
+    def setModelData(
+        self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> None:
+        pass
+
+    def destroyEditor(self, editor: QWidget) -> None:
+        editor.setParent(None)  # leave the layout at once, deleteLater is deferred
+        editor.deleteLater()
+
+class EngineView(QWidget):
     def __init__(self) -> None:
         super().__init__()
 
@@ -1055,6 +1088,7 @@ class EagerEngineView(QWidget):
         self.graph_edit.requestLink.connect(self._add_link)
 
         self.output_viewer = NodeDataViewer()
+        self.output_viewer.setDelegate(EagerNodeDataDelegate())
         self.output_viewer.setDisplayColumn(1)
 
         self.statusbar = QStatusBar()
@@ -1290,8 +1324,8 @@ if __name__ == "__main__":
             config = EngineConfig.from_dict(json.loads(data.decode("utf-8")))
             return GraphDocument(config)
 
-        def createDocumentView(self, document: GraphDocument) -> EagerEngineView:
-            view = EagerEngineView()
+        def createDocumentView(self, document: GraphDocument) -> EngineView:
+            view = EngineView()
             session = ExecutionSession(document, parent=view)
             try:
                 view.setSession(session)
@@ -1310,7 +1344,7 @@ if __name__ == "__main__":
             document.deleteLater()
 
         def destroyDocumentView(self, view: QWidget) -> None:
-            if isinstance(view, EagerEngineView):
+            if isinstance(view, EngineView):
                 session = view.session()
                 view.setSession(None)
                 if session is not None:

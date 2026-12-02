@@ -27,6 +27,7 @@ from .graph_index import GraphAttributeIndex
 ###################
 from .core.execution_status import (
     ExecutionStatus, 
+    SucceededStatus,
     DirtyStatus, 
     RunningStatus, 
     SucceededStatus, 
