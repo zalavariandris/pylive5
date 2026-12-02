@@ -1,9 +1,9 @@
 from queue import Queue
 from typing import TypedDict
 
-from graphcook.core.changes import ObservableValue
+from graphcook.core.changes import ObservableValue, ObservableDict, ValueChange
 from graphcook.core.graph import Graph, Link, descendants
-from graphcook.observable_graph import ObservableGraph
+from graphcook.observable_graph import ObservableGraph, GraphChange
 
 
 from graphcook.eager_observable_engine import (
@@ -47,66 +47,78 @@ def format_error(exc: BaseException) -> str:
 class ExecutionSession:
     def __init__(self)->None:
         # config
-        self._script: ObservableValue[str]
-        self._graph: ObservableGraph[NodeId, _NodeConfig]|None = ObservableGraph()
-        self._current_node: ObservableValue[NodeId | None] = ObservableValue(None)
+        self.script: ObservableValue[str]
+        self.graph: ObservableGraph[NodeId, _NodeConfig] = ObservableGraph()
+        self.current_node: ObservableValue[NodeId | None] = ObservableValue(None)
 
         # invalidator
-        self._script.listen(->set/emit script dirty, ->schedule_execution)
-        self._graph.listen(->set/emit downstream nodes dirty, ->schedule_execution)
-        self._invalidator.listen(->schedule execution)
+        self._is_script_dirty: bool = False
+        def mark_script_dirty_and_schedule_execution(change: ValueChange) -> None:
+            # mark script dirty / invalidate script
+            self._is_script_dirty = True
+
+            # schedule execution for dirty script
+            self.schedule_execution()
+            
+        self.script.listen(mark_script_dirty_and_schedule_execution)
+
+        def mark_downstream_node_changes_dirty_and_schedule_execution(change: GraphChange):
+            # mark downstream nodes dirty
+            changed_nodes = set()
+            if node_changes:=change.get('nodes'):
+                changed_nodes |= set(node_changes.get('added', {}).keys())
+                changed_nodes |= set(node_changes.get('updated', {}).keys())
+            if link_changes:=change.get('links'):
+                changed_nodes |= set([link.target for link in link_changes.get('added', {})])
+                changed_nodes |= set([link.target for link in link_changes.get('removed', {})])
+                
+            downstream_nodes = set().union(*[
+                set(descendants(self.graph, node_id)) 
+                for node_id in changed_nodes
+            ])
+
+            self.statuses.update({node_id: DirtyStatus() for node_id in downstream_nodes})
+
+            # schedule execution for dirty nodes
+            self.schedule_execution()
+
+        self.graph.listen(lambda change: mark_downstream_node_changes_dirty_and_schedule_execution(change))
 
         # executor
         self.executor = ExecutorWorker(Queue())
-        self.executor.listen(->update statuses)
 
         # execution state
-        self._catalog: dict[OperatorHandle, OperatorSignature] = {}
-        self._statuses: dict[NodeId, NodeStatus] = {}
-
-    def subscribe(self, callback: callable) -> None:
-        subscribe to config(script, graph) changes.
-        subscribe to catalog
-        and node status changes
-        # or subscribe direclty to the compontent
-        ...
-
-    # invalidator
-    def _on_script_change(self, new_script: str) -> None:
-        # Handle script changes here
-        -> invalidate script
-        -> request schedule
-
-    def _on_graph_change(self, new_graph: ObservableGraph[NodeId, _NodeConfig]) -> None:
-        # Handle graph changes here
-        -> invalidate descendant nodes
-        -> request schedule
+        self.catalog: ObservableDict[OperatorHandle, OperatorSignature] = ObservableDict()
+        self.statuses: ObservableDict[NodeId, NodeStatus] = ObservableDict()
 
     # scheduler
-    def request_schedule(self) -> None:
-        if self._closed:
-            return
-        self._dirty = True
+    def schedule_execution(self) -> None:
         if self._task is None or self._task.done():
-            self._task = asyncio.get_event_loop().create_task(self._run())
+            self._task = asyncio.get_event_loop().create_task(self._run_execution())
 
     async def _run_execution(self) -> None:
         delay = 0.0
         cooldown = 1/60
-        -> wait for delay, to capture rapid edits
-        if script is dirty:
-            ->await evaluate script
+        await asyncio.sleep(delay) # -> wait for delay, to capture rapid edits
+
+        if self._is_script_dirty:
+            operators: OperatorHandle, Callable = _evaluate_provider(self.script.get())# ->await evaluate script
             ->await update catalog
             ->await invalidate nodes using updated operators
+            # ...note:  instead of just continue, consider to schedule execution for downstream nodes directly.
+            #           for this design we would need to set dependencies for each task?
 
-        if current_node is dirty:
-            ->await evaluate upstream uncached values
+        current_node = self.current_node.get()
+        is_current_node_dirty =  current_node is not None and self.statuses.get(current_node) == DirtyStatus()
+        if is_current_node_dirty:
+            new_statuses = ->await evaluate upstream un-cached values
             ->await update statuses
-        -> wait for cooldown to avoid excessive re-evaluation
+        
+        await asyncio.sleep(cooldown) # -> wait for cooldown to avoid excessive re-evaluation
 
 
 if __name__ == "__main__":
-    from qtpy.QtWidgets import QApplication
+    from qtpy.QtWidgets import QApplication, QWidget
     from qasync import QEventLoop
     import sys
     import asyncio
@@ -115,7 +127,8 @@ if __name__ == "__main__":
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
     session = ExecutionSession()
-    session.start()
+
+    session.subscribe(lambda event: print(f"Session updated {event}"))
 
     window = QWidget()
     window.show()

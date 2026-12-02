@@ -153,6 +153,25 @@ class ObservableDict[K: Hashable, V](Mapping[K, V]):
             callback(change)
 
     # edit
+    def __setitem__(self, key: K, value: V) -> None:
+        if key in self._items:
+            old_value = self._items[key]
+            self._items[key] = value
+            self.notify(MappingChanges(kind="map", 
+                added={}, 
+                removed={}, 
+                updated={
+                    key: ValueChange(kind="value", old=old_value, new=value)
+                }
+            ))
+        else:
+            self._items[key] = value
+            self.notify(MappingChanges(kind="map", 
+                added={key: value}, 
+                removed={}, 
+                updated={}
+            ))
+
     def update(self, items: Mapping[K, V]) -> None:
         self._commit({**self._items, **items})
 
