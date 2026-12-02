@@ -44,6 +44,7 @@ dev = [
     "pytest-qt>=4.5.0",
     "pytest-asyncio",
     "pytracy>=0.0.2",
+    "fxgui"
 ]
 
 [project.optional-dependencies]

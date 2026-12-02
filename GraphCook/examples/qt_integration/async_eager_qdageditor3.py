@@ -184,7 +184,7 @@ class EagerExecutor:
         }
         dirty = dirty_nodes(graph, (
             node for node in graph.nodes()
-            if graph.node(node)["__operator__"] in changed_operators
+            if graph.attributes(node)["__operator__"] in changed_operators
         ))
         self.delete_cache(dirty)
         return frozenset(dirty)
@@ -336,7 +336,7 @@ def serialize_graph(graph: Graph[NodeId, _NodeConfig]) -> dict[str, Any]:
         "links": []
     }
     for node_id in graph.nodes():
-        config = graph.node(node_id)
+        config = graph.attributes(node_id)
         serialized["nodes"][node_id.id] = {
             "__operator__": config["__operator__"].name,
             "kwargs": dict(config["kwargs"])
@@ -425,7 +425,7 @@ class ConfigGraphModel(AbstractDAGModel):
             yield self._mapFromSource(node_id)
 
     def operator(self, node: NodeName) -> OperatorHandle:
-        return self._config_graph.node(self._mapToSource(node))["__operator__"]
+        return self._config_graph.attributes(self._mapToSource(node))["__operator__"]
 
     def nodeHeaderData(self, node_name: NodeName, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
         match role:
@@ -443,7 +443,7 @@ class ConfigGraphModel(AbstractDAGModel):
 
     def inlets(self, node: NodeName) -> Iterable[InletName]:
         node_id = self._mapToSource(node)
-        inputs = self._config_graph.node(node_id)["kwargs"]
+        inputs = self._config_graph.attributes(node_id)["kwargs"]
         linked_inlets = [link.inlet for link in self._config_graph.in_links(node_id)]
         yield from dict.fromkeys((*inputs, *linked_inlets))
 
@@ -455,7 +455,7 @@ class ConfigGraphModel(AbstractDAGModel):
                 return None
 
     def inletData(self, node: NodeName, inlet: InletName, role:int=Qt.ItemDataRole.DisplayRole) -> Any:
-        inputs = self._config_graph.node(self._mapToSource(node))["kwargs"]
+        inputs = self._config_graph.attributes(self._mapToSource(node))["kwargs"]
         match role:
             case Qt.ItemDataRole.DisplayRole:
                 return str(inputs[inlet]) if inlet in inputs else self.EMPTY

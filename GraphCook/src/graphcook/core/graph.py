@@ -1,29 +1,31 @@
 """Graph structure with dictionary node data; no evaluation or observation."""
 from __future__ import annotations
 
+from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Generic, Hashable, Iterable, Mapping, Protocol, Set
+from typing import Generic, NamedTuple, Protocol, cast
 from typing_extensions import TypeVar
-from typing import NamedTuple
 
 NodeKeyT = TypeVar("NodeKeyT", bound=Hashable)
-NodeValueT = TypeVar("NodeValueT", bound=Mapping[str, object])
-# TypedDict is compatible with Mapping, but not with mutable dict annotations.
-# Mapping keys are invariant; Any allows schemas with different key types.
-# Storage validates actual dictionaries at runtime and exposes read-only views.
+AttributesT = TypeVar("AttributesT", bound=Mapping[str, object])
+AttributesT_co = TypeVar("AttributesT_co", bound=Mapping[str, object], covariant=True)
+
+
+def _copy_attributes(attributes: Mapping[str, object]) -> dict[str, object]:
+    """Copy a mapping and reject non-string attribute keys before mutation."""
+    if not isinstance(attributes, Mapping):
+        raise TypeError("Attributes must be a mapping")
+    copied = dict(attributes)
+    if any(not isinstance(key, str) for key in copied):
+        raise TypeError("Attribute keys must be strings")
+    return copied
 
 
 @dataclass(eq=False, frozen=True)
 class Node:
     """Convenient identity-based node. Any hashable object may also be a node."""
     label: str = ""
-
-AttributesT = TypeVar(
-    "AttributesT",
-    bound=Mapping[str, object],
-    default=Mapping[str, object],
-)
 
 class Link(Generic[NodeKeyT], NamedTuple):
     source: NodeKeyT
@@ -32,16 +34,16 @@ class Link(Generic[NodeKeyT], NamedTuple):
 
 
 
-class GraphProtocol(Protocol[NodeKeyT, NodeValueT]):
+class GraphProtocol(Protocol[NodeKeyT, AttributesT_co]):
     def nodes(self) -> Iterable[NodeKeyT]: ...
-    def attributes(self, node: NodeKeyT) -> NodeValueT: ...
+    def attributes(self, node: NodeKeyT) -> AttributesT_co: ...
     def in_links(self, node: NodeKeyT) -> Iterable[Link[NodeKeyT]]: ...
     def out_links(self, node: NodeKeyT) -> Iterable[Link[NodeKeyT]]: ...
     def links(self) -> Iterable[Link[NodeKeyT]]: ...
 
 
 
-def ancestors(graph: GraphProtocol[NodeKeyT, NodeValueT], node: NodeKeyT) -> set[NodeKeyT]:
+def ancestors(graph: GraphProtocol[NodeKeyT, AttributesT], node: NodeKeyT) -> set[NodeKeyT]:
     if node not in graph.nodes():
         raise ValueError("Node is not in graph")
     found, pending = set(), [link.source for link in graph.in_links(node)]
@@ -53,7 +55,7 @@ def ancestors(graph: GraphProtocol[NodeKeyT, NodeValueT], node: NodeKeyT) -> set
     return found
 
 
-def descendants(graph: GraphProtocol[NodeKeyT, NodeValueT], node: NodeKeyT) -> set[NodeKeyT]:
+def descendants(graph: GraphProtocol[NodeKeyT, AttributesT], node: NodeKeyT) -> set[NodeKeyT]:
     if node not in graph.nodes():
         raise ValueError("Node is not in graph")
     found, pending = set(), [link.target for link in graph.out_links(node)]
@@ -64,8 +66,7 @@ def descendants(graph: GraphProtocol[NodeKeyT, NodeValueT], node: NodeKeyT) -> s
             pending.extend(link.target for link in graph.out_links(current))
     return found
 
-
-def topological_sort(graph: GraphProtocol[NodeKeyT, NodeValueT], *roots: NodeKeyT) -> tuple[NodeKeyT, ...]:
+def topological_sort(graph: GraphProtocol[NodeKeyT, AttributesT], *roots: NodeKeyT) -> tuple[NodeKeyT, ...]:
     nodes = tuple(graph.nodes())
     known_nodes = set(nodes)
     for root in roots:
@@ -94,22 +95,36 @@ def topological_sort(graph: GraphProtocol[NodeKeyT, NodeValueT], *roots: NodeKey
     return tuple(order)
 
 
-class Graph(Generic[NodeKeyT, NodeValueT]):
+class Graph(Generic[NodeKeyT, AttributesT]):
     """Store node dictionaries and one incoming link per (target, inlet).
 
-    Incoming dictionaries are shallow-copied. attributes() returns a live,
-    read-only mapping; edit attributes through set(), update(), and unset(). Nested
-    values remain shared and may be mutable. dict describes input data,
-    including TypedDict schemas; per-key edits do not validate that schema.
+    Incoming mappings are shallow-copied into dictionaries with string keys.
+    attributes() returns a read-only view that reflects attribute edits.
+    set_attributes() replaces the dictionary; existing views retain the old one.
+    Nested values remain shared and may be mutable. AttributesT describes the
+    mapping's schema, including TypedDict schemas; per-key edits do not validate
+    that schema or preserve a custom mapping implementation.
     """
 
-    def __init__(self) -> None:
-        self._nodes: dict[NodeKeyT, NodeValueT] = {}
-        self._inputs: dict[NodeKeyT, dict[str, NodeKeyT]] = {} # [dst, [inlet: source]]
-        self._outputs: dict[NodeKeyT, dict[NodeKeyT, Set[str]]] = {} # [src, [dst: {in1, in2, ...}]]
+    def __init__(self, graph:GraphProtocol[NodeKeyT, AttributesT]|None = None) -> None:
+        super().__init__()
+        if graph is not None:
+            for node in graph.nodes():
+                self.add_node(node, graph.attributes(node))
+            for link in graph.links():
+                self.add_link(link.source, link.target, link.inlet)
 
+        self._nodes: dict[NodeKeyT, dict[str, object]] = {}
+        self._inputs: dict[NodeKeyT, dict[str, NodeKeyT]] = {} # [dst, [inlet: source]]
+        self._outputs: dict[NodeKeyT, dict[NodeKeyT, set[str]]] = {} # [src, [dst: {in1, in2, ...}]]
+
+    # read
     def nodes(self) -> tuple[NodeKeyT, ...]:
         return tuple(self._nodes)
+
+    def attributes(self, node: NodeKeyT) -> AttributesT:
+        """Return a live, shallow read-only view of the node's attributes."""
+        return cast(AttributesT, MappingProxyType(self._nodes[node]))
 
     def out_links(self, node: NodeKeyT) -> Iterable[Link[NodeKeyT]]:
         for dst, inlets in self._outputs[node].items():
@@ -125,18 +140,17 @@ class Graph(Generic[NodeKeyT, NodeValueT]):
             for inlet, src in inlets.items():
                 yield Link(src, dst, inlet)
 
-    def add_node(self, node: NodeKeyT, attributes: NodeValueT) -> None:
-        """Add a node with one positional dictionary or keyword attributes.
-
-        Passing no data creates an empty dictionary. Positional data keeps
-        legacy keyword names such as 'data' available as ordinary attributes.
-        """
-        if node in self._nodes:
-            raise ValueError(f"Node already exists: {node!r}")
-
-        self._nodes[node] = attributes
+    # mutate
+    def add_node(self, node: NodeKeyT, attributes: AttributesT) -> None:
+        """Add a new node with a shallow copy of its string-keyed attributes."""
+        self._validate_add_node(node)
+        self._nodes[node] = _copy_attributes(attributes)
         self._outputs[node] = {}
         self._inputs[node] = {}
+
+    def _validate_add_node(self, node: NodeKeyT) -> None:
+        if node in self._nodes:
+            raise ValueError(f"Node already exists: {node!r}")
 
     def remove_node(self, node: NodeKeyT) -> None:
         if node not in self._nodes:
@@ -156,19 +170,25 @@ class Graph(Generic[NodeKeyT, NodeValueT]):
         """Add a link from source to target.inlet.
         Raises if the inlet is already connected.
         """
+        self._validate_add_link(source, target, inlet)
+        self._inputs[target].setdefault(inlet, source)
+        self._outputs[source].setdefault(target, set()).add(inlet)
+
+    def _validate_add_link(self, source: NodeKeyT, target: NodeKeyT, inlet: str) -> None:
         if source not in self._nodes or target not in self._nodes:
             raise KeyError("Both link endpoints must exist")
 
         if target in self._inputs and inlet in self._inputs[target]:
             raise ValueError(f"Inlet already connected: {target!r}.{inlet!r}")
 
-        self._inputs[target].setdefault(inlet, source)
-        self._outputs[source].setdefault(target, set()).add(inlet)
-
     def remove_link(self, source: NodeKeyT, target: NodeKeyT, inlet: str) -> None:
         """Remove a link from source to target.inlet.
         Raises if the link does not exist.
         """
+        self._validate_remove_link(source, target, inlet)
+        self.__remove_link(source, target, inlet)
+
+    def _validate_remove_link(self, source: NodeKeyT, target: NodeKeyT, inlet: str) -> None:
         if source not in self._outputs:
             raise KeyError(f"Source node not found: {source!r}")
         
@@ -181,8 +201,6 @@ class Graph(Generic[NodeKeyT, NodeValueT]):
         if self._inputs[target][inlet] != source:
             raise KeyError(f"Link not found: {source!r} -> {target!r}.{inlet!r}")
 
-        self.__remove_link(source, target, inlet)
-
     def __remove_link(self, source: NodeKeyT, target: NodeKeyT, inlet: str) -> None:
         """Remove a link from source to target.inlet"""
         self._inputs[target].pop(inlet, None)
@@ -191,25 +209,18 @@ class Graph(Generic[NodeKeyT, NodeValueT]):
             if not self._outputs[source][target]:
                 del self._outputs[source][target]
 
-    def node(self, node: NodeKeyT) -> NodeValueT:
-        """Return a live, shallow read-only view of the node's attributes."""
-        return self._nodes[node]
+    def set_attributes(self, node: NodeKeyT, new_attributes: AttributesT) -> None:
+        """Replace an existing node's attributes, preserving its links."""
+        if node not in self._nodes:
+            raise KeyError(node)
+        self._nodes[node] = _copy_attributes(new_attributes)
 
-    def set_node(self, node: NodeKeyT, attributes: NodeValueT) -> None:
-        """Assign the node's attributes dictionary wholesale."""
-        self._nodes[node] = attributes
+    def update_attributes(self, node: NodeKeyT, /, **attributes: object) -> None:
+        """Merge supplied attributes into an existing node's dictionary."""
+        self._nodes[node].update(attributes)
 
-    # @deprecated("set_attribute is deprecated, use set_node instead")
-    # def set_attribute(self, node: NodeKeyT, name: str, value: object) -> None:
-    #     """Assign one attribute, preserving the node's other attributes."""
-    #     self.update_attributes(node, **{name: value})
-
-    # @deprecated("update_attributes is deprecated, use set_node instead")
-    # def update_attributes(self, node: NodeKeyT, /, **attributes: object) -> None:
-    #     """Merge keyword attributes into the node's existing dictionary."""
-    #     self._nodes[node].update(attributes)
-
-    # @deprecated("unset_attribute is deprecated, use set_node instead")
-    # def unset_attribute(self, node: NodeKeyT, name: str) -> None:
-    #     """Remove one attribute; missing nodes or keys raise KeyError."""
-    #     del self._nodes[node][name]
+    def unset_attribute(self, node: NodeKeyT, key: str) -> None:
+        """Remove an attribute if present; a missing node raises KeyError."""
+        if not isinstance(key, str):
+            raise TypeError("Attribute keys must be strings")
+        self._nodes[node].pop(key, None)

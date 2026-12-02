@@ -203,7 +203,7 @@ def test_busy_worker_uses_snapshot_and_discards_stale_responses(
             entered.set()
             if not release.wait(3):
                 raise TimeoutError("Test failed to release worker")
-            observed.append(graph.node(A)["kwargs"]["value"])
+            observed.append(graph.attributes(A)["kwargs"]["value"])
             if fail:
                 raise ValueError("obsolete error")
         return original(executor, graph, dirty)

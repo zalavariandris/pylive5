@@ -12,7 +12,7 @@ description = "Application for live Python dataflow graph coding."
 requires-python = ">=3.12"
 dependencies = [
     "qtpy",
-    "pyqt6",
+    "pyside6",
     "qdarkstyle",
     "myutils",
     "myqtx",

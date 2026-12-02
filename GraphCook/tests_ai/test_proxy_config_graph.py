@@ -57,7 +57,7 @@ def test_wraps_existing_nonobservable_graph(model: editor.EagerGraphModel) -> No
 def test_signatures_and_statuses_leave_config_unchanged(
     model: editor.EagerGraphModel, graph: Graph[NodeId, editor._NodeConfig],
 ) -> None:
-    config = graph.node(TARGET)
+    config = graph.attributes(TARGET)
     signature = OperatorSignature(
         name="target",
         inlets={"text": InletSignature(annotation=str, default="default")},
@@ -77,7 +77,7 @@ def test_signatures_and_statuses_leave_config_unchanged(
     assert model.nodeData("target", 1) == "🕸️"
     assert model.nodeData("target", 0) == "target"
     assert list(model.inlets("target")) == ["extra", "text"]
-    assert graph.node(TARGET) is config
+    assert graph.attributes(TARGET) is config
     assert config == {"__operator__": OperatorHandle("target"), "kwargs": {"extra": 3}}
 
 
@@ -99,7 +99,7 @@ def test_add_node_notifies_before_and_after_mutation(
 
     assert node == "new"
     assert events == [("before", ("new",), False), ("after", ("new",), True)]
-    assert graph.node(NodeId("new")) == {
+    assert graph.attributes(NodeId("new")) == {
         "__operator__": OperatorHandle("source"), "kwargs": {},
     }
     assert model.nodeData(node, 1) == "🕸️"
@@ -108,7 +108,7 @@ def test_add_node_notifies_before_and_after_mutation(
 def test_inlet_edits_update_supplied_graph_and_notify_after_mutation(
     model: editor.EagerGraphModel, graph: Graph[NodeId, editor._NodeConfig],
 ) -> None:
-    original = graph.node(SOURCE)
+    original = graph.attributes(SOURCE)
     assert original is not None
     model.updateNodeStatus("source", SucceededStatus(value="previous"))
     seen: list[Any] = []
@@ -117,7 +117,7 @@ def test_inlet_edits_update_supplied_graph_and_notify_after_mutation(
     )
 
     assert model.setInletData("source", "value", "edited", EDIT)
-    assert graph.node(SOURCE) == {
+    assert graph.attributes(SOURCE) == {
         "__operator__": OperatorHandle("source"), "kwargs": {"value": "edited"},
     }
     assert original["kwargs"] == {"value": "stored"}
@@ -213,7 +213,7 @@ def test_execution_snapshot_survives_later_edits(
     snapshot_config = snapshot.node(SOURCE)
     assert snapshot_config is not None
     snapshot_config["kwargs"]["snapshot_only"] = True
-    assert graph.node(SOURCE) == {
+    assert graph.attributes(SOURCE) == {
         "__operator__": OperatorHandle("source"), "kwargs": {"value": "changed"},
     }
     del snapshot_config["kwargs"]["snapshot_only"]

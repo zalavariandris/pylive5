@@ -427,7 +427,7 @@ class EagerGraphModel(AbstractDAGModel):
         signatures: Mapping[OperatorHandle, OperatorSignature],
     ) -> None:
         for node in self.nodes():
-            handle = self._config_graph.node(self._mapToSource(node))["__operator__"]
+            handle = self._config_graph.attributes(self._mapToSource(node))["__operator__"]
             self.setNodeOperator(node, signatures.get(handle))
 
     def nodeHeaderData(self, node_name: NodeName, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
@@ -441,7 +441,7 @@ class EagerGraphModel(AbstractDAGModel):
 
     def nodeData(self, node_name: NodeName, column:int, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
         node_id = self._mapToSource(node_name)
-        config = self._config_graph.node(node_id)
+        config = self._config_graph.attributes(node_id)
         state = self._computed_node_states[node_id]
         match column:
             case 0:
@@ -483,7 +483,7 @@ class EagerGraphModel(AbstractDAGModel):
         node_id = self._mapToSource(node)
         signature = self._computed_node_states[node_id]["signature"]
         parameters = signature.inlets if signature is not None else {}
-        inputs = self._config_graph.node(node_id)["kwargs"]
+        inputs = self._config_graph.attributes(node_id)["kwargs"]
         linked_inlets = [link.inlet for link in self._config_graph.in_links(node_id)]
         yield from dict.fromkeys((*parameters, *inputs, *linked_inlets))
 
@@ -498,7 +498,7 @@ class EagerGraphModel(AbstractDAGModel):
         node_id = self._mapToSource(node)
         signature = self._computed_node_states[node_id]["signature"]
         inlet_signature = signature.inlets.get(inlet) if signature is not None else None
-        inputs = self._config_graph.node(node_id)["kwargs"]
+        inputs = self._config_graph.attributes(node_id)["kwargs"]
         match role:
             case Qt.ItemDataRole.DisplayRole:
                 if inlet in inputs:
@@ -627,7 +627,7 @@ class EagerGraphModel(AbstractDAGModel):
             return False
 
         node_id = self._mapToSource(node)
-        config = self._config_graph.node(node_id)
+        config = self._config_graph.attributes(node_id)
         inputs = dict(config["kwargs"])
         previous_inlets = tuple(self.inlets(node))
 
@@ -636,7 +636,7 @@ class EagerGraphModel(AbstractDAGModel):
         else:
             inputs[inlet] = value
 
-        self._config_graph.set_node(
+        self._config_graph.set_attributes(
             node_id,
             _NodeConfig(__operator__=config["__operator__"], kwargs=inputs),
         )
@@ -686,7 +686,7 @@ def serialize_graph(graph: Graph[NodeId, _NodeConfig]) -> dict[str, Any]:
         "links": []
     }
     for node_id in graph.nodes():
-        config = graph.node(node_id)
+        config = graph.attributes(node_id)
         serialized["nodes"][node_id.id] = {
             "__operator__": config["__operator__"].name,
             "kwargs": dict(config["kwargs"])

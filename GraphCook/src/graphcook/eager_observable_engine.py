@@ -115,14 +115,14 @@ def _prepare_graph(config_graph: Graph[NodeId], *roots: NodeId) -> Graph[NodeId]
     nodes = topological_sort(config_graph, *roots)
     prepared_graph = Graph[NodeId]()
     for node in nodes:
-        operator_handle = config_graph.node(node)[OPERATOR_ATTRIBUTE]
+        operator_handle = config_graph.attributes(node)[OPERATOR_ATTRIBUTE]
         assert isinstance(operator_handle, OperatorHandle)
         
         prepared_graph.add_node(node, {
             OPERATOR_ATTRIBUTE: operator_handle,
             'kwargs': {
                 k: v 
-                for k, v in config_graph.node(node).items()
+                for k, v in config_graph.attributes(node).items()
                 if k!=OPERATOR_ATTRIBUTE
             }
         })
@@ -174,7 +174,7 @@ def _execute_graph(
             continue
 
         # get node attributes
-        attributes = resolved_graph.node(current)
+        attributes = resolved_graph.attributes(current)
 
         # resolve operator handle
         operator_handle: OperatorHandle = attributes["__operator__"]
@@ -506,7 +506,7 @@ class EagerEngine:
         return self._graph_config.nodes()
 
     def attributes(self, node: NodeId) -> EagerNodeData:
-        return self._graph_config.node(node)
+        return self._graph_config.attributes(node)
 
     def in_links(self, node: NodeId) -> Iterable[tuple[NodeId, NodeId, str]]:
         for link in self._graph_config.in_links(node):
@@ -543,7 +543,7 @@ class EagerEngine:
 
     def set(self, node: NodeId, name: str, value: object) -> None:
         """Assign one node attribute."""
-        self._graph_config.set_attribute(node, name, value)
+        self._graph_config.update_attributes(node, **{name: value})
 
     def update(self, node: NodeId, /, **attributes: object) -> None:
         """Merge several node attributes in one graph mutation."""

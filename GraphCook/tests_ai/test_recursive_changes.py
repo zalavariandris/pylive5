@@ -92,7 +92,7 @@ def test_graph_events_replay_membership_attributes_and_links() -> None:
             replica_nodes = apply_change(replica_nodes, change["nodes"])
         if "links" in change:
             replica_links = apply_change(replica_links, change["links"])
-        assert replica_nodes == {node: dict(graph.node(node)) for node in graph.nodes()}
+        assert replica_nodes == {node: dict(graph.attributes(node)) for node in graph.nodes()}
         assert replica_links == set(graph.links())
 
     graph.add_node("a", greeting="Hello", untouched=42)

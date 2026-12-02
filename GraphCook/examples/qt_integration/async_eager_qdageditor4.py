@@ -313,7 +313,7 @@ class EagerExecutor(ScriptExecutor):
                 result.reports.append(NodeReport(node, "cache_hit"))
                 continue
             try:
-                config = graph.node(node)
+                config = graph.attributes(node)
                 parameters = deepcopy(config["kwargs"])
                 for link in graph.in_links(node):
                     parameters[link.inlet] = self.cache[link.source]
@@ -347,7 +347,7 @@ class HybridJob:
         self.result = Execution()
 
     def _operator(self, node: str) -> ContextOperator:
-        return self.operators[self.graph.node(node)["__operator__"]]
+        return self.operators[self.graph.attributes(node)["__operator__"]]
 
     def _inputs(self, node: str) -> dict[str, str]:
         return {link.inlet: link.source for link in self.graph.in_links(node)}
@@ -364,7 +364,7 @@ class HybridJob:
         try:
             operator = self._operator(node)
             inputs = self._inputs(node)
-            demands = operator.request(combined, **deepcopy(self.graph.node(node)["kwargs"]))
+            demands = operator.request(combined, **deepcopy(self.graph.attributes(node)["kwargs"]))
             for inlet, region in demands.items():
                 if inlet not in operator.inputs:
                     raise ValueError(f"{node}: undeclared input {inlet!r}")
@@ -399,7 +399,7 @@ class HybridJob:
                     raise ValueError(f"{node}: undeclared input {inlet!r}")
                 return self.pull(inputs[inlet], region)
 
-            fresh = operator.compute(self.demands[node], get, **deepcopy(self.graph.node(node)["kwargs"]))
+            fresh = operator.compute(self.demands[node], get, **deepcopy(self.graph.attributes(node)["kwargs"]))
             # Check fresh coverage before merging: an old entry must not hide a
             # broken operator that failed to produce its declared output region.
             fresh.select(self.demands[node])
@@ -639,11 +639,11 @@ class GraphSession:
                     changed.update((node, *descendants(graph, node)))
                     graph.remove_node(node)
                 case SetParameter(node, inlet, value):
-                    config = graph.node(node)
+                    config = graph.attributes(node)
                     config["kwargs"][inlet] = deepcopy(value)
                     changed.add(node)
                 case UnsetParameter(node, inlet):
-                    graph.node(node)["kwargs"].pop(inlet, None)
+                    graph.attributes(node)["kwargs"].pop(inlet, None)
                     changed.add(node)
                 case Connect(link):
                     graph.add_link(link.source, link.target, link.inlet)
@@ -655,7 +655,7 @@ class GraphSession:
                     script = source
                 case _:
                     raise TypeError(f"Unknown edit: {type(edit).__name__}")
-        candidate = Document(script, {node: graph.node(node) for node in graph.nodes()}, tuple(
+        candidate = Document(script, {node: graph.attributes(node) for node in graph.nodes()}, tuple(
             Connection(*link) for link in graph.links()
         ))
         graph = make_graph(candidate)
@@ -1029,12 +1029,12 @@ def create_window(
             for node in incoming.nodes():
                 if node not in existing.nodes():
                     self._beginAddNodes([node.id])
-                    existing.add_node(node, incoming.node(node))
+                    existing.add_node(node, incoming.attributes(node))
                     self._endAddNodes()
-                elif existing.node(node) != incoming.node(node):
-                    before = existing.node(node)["kwargs"]
-                    after = incoming.node(node)["kwargs"]
-                    existing.set_node(node, incoming.node(node))
+                elif existing.attributes(node) != incoming.attributes(node):
+                    before = existing.attributes(node)["kwargs"]
+                    after = incoming.attributes(node)["kwargs"]
+                    existing.set_attributes(node, incoming.attributes(node))
                     self.inletsReset.emit(node.id)
                     self.inletDataChanged.emit(node.id, tuple(before.keys() | after.keys()), [])
             added_links = set(incoming.links()) - set(existing.links())

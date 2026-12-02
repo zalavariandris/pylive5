@@ -1,4 +1,4 @@
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from typing import Any, Generic, Literal, Protocol, Required, TypeVar, TypedDict
 
 ValueT = TypeVar("ValueT")
@@ -115,3 +115,64 @@ class ObservableValue(Generic[ValueT]):
             self._listeners.remove(callback)
 
         return unsubscribe
+
+
+class ObservableDict[K: Hashable, V](Mapping[K, V]):
+    """Read-only mapping API; edit through update, replace and discard.
+
+    Every edit emits one MappingChanges describing only what actually changed.
+    """
+
+    def __init__(self, items: Mapping[K, V] | None = None) -> None:
+        self._items: dict[K, V] = dict(items or {})
+        self._listeners: list[Callable[[MappingChanges[K, V, ValueChange[V]]], None]] = []
+
+    # read
+    def __getitem__(self, key: K) -> V:
+        return self._items[key]
+
+    def __iter__(self) -> Iterator[K]:
+        return iter(self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    # observe
+    def listen(
+        self, callback: Callable[[MappingChanges[K, V, ValueChange[V]]], None]
+    ) -> Callable[[], None]:
+        self._listeners.append(callback)
+
+        def unsubscribe() -> None:
+            self._listeners.remove(callback)
+
+        return unsubscribe
+
+    def notify(self, change: MappingChanges[K, V, ValueChange[V]]) -> None:
+        for callback in tuple(self._listeners):
+            callback(change)
+
+    # edit
+    def update(self, items: Mapping[K, V]) -> None:
+        self._commit({**self._items, **items})
+
+    def replace(self, items: Mapping[K, V]) -> None:
+        """Make the contents equal to items, e.g. a freshly computed catalog."""
+        self._commit(dict(items))
+
+    def discard(self, *keys: K) -> None:
+        self._commit({k: v for k, v in self._items.items() if k not in keys})
+
+    def _commit(self, new: dict[K, V]) -> None:
+        old = self._items
+        added = {k: v for k, v in new.items() if k not in old}
+        removed = {k: v for k, v in old.items() if k not in new}
+        updated = {
+            k: ValueChange(kind="value", old=old[k], new=v)
+            for k, v in new.items()
+            if k in old and old[k] != v
+        }
+        if not (added or removed or updated):
+            return  # nothing changed, so nobody is notified
+        self._items = new
+        self.notify(MappingChanges(kind="map", added=added, removed=removed, updated=updated))

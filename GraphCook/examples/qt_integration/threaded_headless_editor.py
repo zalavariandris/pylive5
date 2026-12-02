@@ -46,7 +46,7 @@ class DAG(Graph[NodeId]):
     def add_link(self, link: Link[NodeId]) -> None:
         super().add_link(link)
         # also set inputs
-        self.set_attribute(link.target, link.inlet, link.source)
+        self.update_attributes(link.target, **{link.inlet: link.source})
 
     def remove_link(self, link: Link[NodeId]) -> None:
         super().remove_link(link)
