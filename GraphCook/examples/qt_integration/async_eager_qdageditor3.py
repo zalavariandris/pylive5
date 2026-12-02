@@ -379,6 +379,217 @@ def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
         )
     return graph
 
+############
+# DOCUMENT #
+############
+
+
+class GraphDocument(QObject):
+    """What gets saved: the script and the config graph."""
+
+    edited = Signal()
+
+    def __init__(
+        self,
+        config: EngineConfig | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent=parent)
+        if config is None:
+            config = EngineConfig("", Graph[NodeId, _NodeConfig]())
+        self.script = QTextDocument(config.script, self)
+        self.graph = ConfigGraphModel(config.graph, parent=self)
+
+        for signal in (
+            self.script.contentsChanged,
+            self.graph.nodesAdded, 
+            self.graph.nodesRemoved,
+            self.graph.inletDataChanged,
+            self.graph.linksAdded,
+            self.graph.linksRemoved,
+        ):
+            signal.connect(self._notify_edited)
+
+    def _notify_edited(self, *_args: object) -> None:
+        self.edited.emit()
+
+    def config(self) -> EngineConfig:
+        return EngineConfig(self.script.toPlainText(), self.graph.toPlainGraph())
+
+    def snapshot(self) -> Snapshot:
+        return Snapshot(self.script.toPlainText(), copy_graph(self.graph.toPlainGraph()))
+
+
+###########
+# SESSION #
+###########
+
+
+class Scheduler(QObject):
+    """Run one evaluation at a time and publish only up-to-date results."""
+
+    started = Signal()
+    finished = Signal(object)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        take_snapshot: Callable[[], Any],
+        evaluate: Callable[[Any], Any],
+        parent: QObject | None = None,
+        delay: float = 1/60, # wait before running the evaluation
+        cooldown: float = 0, # wait after running the evaluation before accepting new requests
+    ) -> None:
+        super().__init__(parent=parent)
+        self._take_snapshot = take_snapshot
+        self._evaluate = evaluate  # async
+        self._delay = delay
+        self._cooldown = cooldown
+        self._dirty = False
+        self._closed = False
+        self._task: asyncio.Task | None = None
+
+    def request(self, *_args: object) -> None:
+        if self._closed:
+            return
+        self._dirty = True
+        if self._task is None or self._task.done():
+            self._task = asyncio.get_event_loop().create_task(self._run())
+
+    def close(self) -> None:
+        self._closed = True
+
+    async def _run(self) -> None:
+        while self._dirty and not self._closed:
+            await asyncio.sleep(self._delay)     # 0 = run right away
+            if self._closed:
+                return
+            self._dirty = False
+            try:
+                self.started.emit()
+                result = await self._evaluate(self._take_snapshot())
+            except Exception as exc:
+                if not self._closed:
+                    self.failed.emit(format_error(exc))
+            else:
+                if not self._dirty and not self._closed:
+                    self.finished.emit(result)
+            await asyncio.sleep(self._cooldown)  # cool-down: merge further edits
+
+
+class ExecutionSession(QObject):
+    """Run a document: owns the worker, the scheduler and computed state."""
+
+    statusChanged = Signal(str, bool)
+
+    def __init__(self, document: GraphDocument, parent: QObject | None = None) -> None:
+        super().__init__(parent=parent)
+        self.document = document
+        self.graph = ComputedGraphModel(document.graph, parent=self)
+        self.operators = QStringListModel(self)
+        self._closed = False
+        self._current: NodeId | None = None
+
+        tasks: TaskQueue = Queue()
+        self._worker = ExecutorWorker(tasks)
+        self._client = ExecutorClient(tasks)
+        self._worker.start()
+
+        self._scheduler = Scheduler(document.snapshot, self._evaluate, parent=self)
+        self._scheduler.started.connect(self._report_started)
+        self._scheduler.finished.connect(self._apply)
+        self._scheduler.failed.connect(self._report_failure)
+
+        graph = document.graph
+        self._bindings = (
+            (document.edited, self._scheduler.request),
+            (graph.nodesRemoved, self._on_nodes_removed),
+            (graph.inletDataChanged, self._on_inlet_data_changed),
+            (graph.linksAdded, self._on_links_changed),
+            (graph.linksRemoved, self._on_links_changed),
+        )
+        for signal, slot in self._bindings:
+            signal.connect(slot)
+
+    def _invalidate(self, nodes: Iterable[NodeName]) -> None:
+        """Mark nodes and their descendants dirty and drop their cached results."""
+        graph = self.document.graph.toPlainGraph()
+        dirty = dirty_nodes(graph, (NodeId(str(name)) for name in nodes))
+        if not dirty:
+            return
+        self._client.delete_cache(dirty)
+        for node in dirty:
+            self.graph.setStatus(node.id, DirtyStatus())
+
+    def _on_inlet_data_changed(self, node: NodeName, *_args: object) -> None:
+        self._invalidate([node])
+
+    def _on_links_changed(self, links: tuple[DirectionalLinkId, ...]) -> None:
+        self._invalidate(link[2] for link in links)
+
+    def _on_nodes_removed(self, nodes: tuple[NodeName, ...]) -> None:
+        # Downstream nodes were already invalidated when the node's links were removed.
+        self._client.delete_cache(NodeId(str(node)) for node in nodes)
+
+    def setCurrentNode(self, node: NodeName | None, *_args: object) -> None:
+        """Execute the graph with the current node as the root; with no current node, execute nothing."""
+        current = NodeId(str(node)) if node is not None else None
+        if current == self._current:
+            return
+        self._current = current
+        self._scheduler.request()
+
+    async def _evaluate(self, snapshot: Snapshot) -> Evaluation:
+        # The script is still loaded without a current node, so signatures stay available.
+        current = self._current
+        targets = (current,) if current in set(snapshot.graph.nodes()) else ()
+        return await self._client.evaluate(snapshot, targets)
+
+    def run(self) -> None:
+        self._scheduler.request()
+
+    def close(self) -> None:
+        """Stop the worker. Waits for an evaluation that is already running."""
+        if self._closed:
+            return
+        self._closed = True
+        for signal, slot in self._bindings:
+            signal.disconnect(slot)
+        self._scheduler.close()
+        self._worker.close()
+
+    def _report_started(self) -> None:
+        self.statusChanged.emit("Evaluating...", False)
+
+    def _report_failure(self, message: str) -> None:
+        self.statusChanged.emit(message, True)
+
+    def _apply(self, result: Evaluation) -> None:
+        self.operators.setStringList(
+            sorted(handle.name for handle in result.signatures)
+        )
+        self.graph.setSignatures(result.signatures)
+
+        for node_id in result.invalidated:
+            self.graph.setStatus(node_id.id, DirtyStatus())
+
+        error = result.error
+        for node_id, status in result.statuses.items():
+            self.graph.setStatus(node_id.id, status)
+            if error is None and isinstance(status, FailedStatus):
+                error = f"Execution stopped: {status.reason}"
+
+        self.statusChanged.emit(self._summary(error), error is not None)
+
+    def _summary(self, error: str | None) -> str:
+        if error is not None:
+            return error
+        if self._current is None:
+            return "Select a node to execute it"
+        return "Graph executed successfully"
+
+
+
 
 ##########
 # MODELS #
@@ -710,43 +921,49 @@ class ComputedGraphModel(AbstractDAGModel):
         return 2 # Two columns: operator and status
 
     def nodeData(self, node: NodeName, column: int, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
-        if column == 0:
-            return self._source.nodeData(node, 0, role)
-        
-        if column != 1:
-            return None
 
-        status = self._statuses.get(node, DirtyStatus())
-        match role:
-            case Qt.ItemDataRole.DisplayRole:
-                match status:
-                    case FailedStatus():
-                        return f"💥{type(status.reason).__name__}: {status.reason}"
-                    case RunningStatus():
-                        return "🧠 running..."
-                    case SucceededStatus():
-                        return f"✨ {status.value!r}"
-                    case DirtyStatus():
-                        return "🕸️"
+        match column:
+            case 0:
+                match role:
+                    case Qt.ItemDataRole.DisplayRole:
+                        return self._source.nodeData(node, 0, role)
                     
-            case Qt.ItemDataRole.EditRole:
-                return status
-                # match status:
-                #     case FailedStatus():
-                #         return f"💥{type(status.reason).__name__}: {status.reason}"
-                #     case RunningStatus():
-                #         return "🧠 running..."
-                #     case SucceededStatus():
-                #         return f"✨ {status.value!r}"
-                #     case DirtyStatus():
-                #         return "🕸️"
-                    
-            case Qt.ItemDataRole.ForegroundRole:
-                match status:
-                    case FailedStatus():
-                        return Qt.GlobalColor.red
-                    case RunningStatus():
-                        return Qt.GlobalColor.yellow
+                    case Qt.ItemDataRole.EditRole:
+                        return self._source.nodeData(node, 0, role)
+        
+            case 1:
+                status = self._statuses.get(node, DirtyStatus())
+                match role:
+                    case Qt.ItemDataRole.DisplayRole:
+                        match status:
+                            case FailedStatus():
+                                return f"💥{type(status.reason).__name__}: {status.reason}"
+                            case RunningStatus():
+                                return "🧠 running..."
+                            case SucceededStatus():
+                                return f"✨ {status.value!r}"
+                            case DirtyStatus():
+                                return "🕸️"
+                            
+                    case Qt.ItemDataRole.EditRole:
+                        return status
+                        # match status:
+                        #     case FailedStatus():
+                        #         return f"💥{type(status.reason).__name__}: {status.reason}"
+                        #     case RunningStatus():
+                        #         return "🧠 running..."
+                        #     case SucceededStatus():
+                        #         return f"✨ {status.value!r}"
+                        #     case DirtyStatus():
+                        #         return "🕸️"
+                            
+                    case Qt.ItemDataRole.ForegroundRole:
+                        match status:
+                            case FailedStatus():
+                                return Qt.GlobalColor.red
+                            case RunningStatus():
+                                return Qt.GlobalColor.yellow
+
         return None
 
     def inlets(self, node: NodeName) -> Iterable[InletName]:
@@ -821,215 +1038,6 @@ class ComputedGraphModel(AbstractDAGModel):
     def setNodeData(self, node: NodeName, column: int, value: Any, role: int = Qt.ItemDataRole.EditRole) -> bool:
         return False
 
-
-############
-# DOCUMENT #
-############
-
-
-class GraphDocument(QObject):
-    """What gets saved: the script and the config graph."""
-
-    edited = Signal()
-
-    def __init__(
-        self,
-        config: EngineConfig | None = None,
-        parent: QObject | None = None,
-    ) -> None:
-        super().__init__(parent=parent)
-        if config is None:
-            config = EngineConfig("", Graph[NodeId, _NodeConfig]())
-        self.script = QTextDocument(config.script, self)
-        self.graph = ConfigGraphModel(config.graph, parent=self)
-
-        for signal in (
-            self.script.contentsChanged,
-            self.graph.nodesAdded,
-            self.graph.nodesRemoved,
-            self.graph.inletDataChanged,
-            self.graph.linksAdded,
-            self.graph.linksRemoved,
-        ):
-            signal.connect(self._notify_edited)
-
-    def _notify_edited(self, *_args: object) -> None:
-        self.edited.emit()
-
-    def config(self) -> EngineConfig:
-        return EngineConfig(self.script.toPlainText(), self.graph.toPlainGraph())
-
-    def snapshot(self) -> Snapshot:
-        return Snapshot(self.script.toPlainText(), copy_graph(self.graph.toPlainGraph()))
-
-
-###########
-# SESSION #
-###########
-
-
-class Scheduler(QObject):
-    """Run one evaluation at a time and publish only up-to-date results."""
-
-    started = Signal()
-    finished = Signal(object)
-    failed = Signal(str)
-
-    def __init__(
-        self,
-        take_snapshot: Callable[[], Any],
-        evaluate: Callable[[Any], Any],
-        parent: QObject | None = None,
-        delay: float = 1/60, # wait before running the evaluation
-        cooldown: float = 0, # wait after running the evaluation before accepting new requests
-    ) -> None:
-        super().__init__(parent=parent)
-        self._take_snapshot = take_snapshot
-        self._evaluate = evaluate  # async
-        self._delay = delay
-        self._cooldown = cooldown
-        self._dirty = False
-        self._closed = False
-        self._task: asyncio.Task | None = None
-
-    def request(self, *_args: object) -> None:
-        if self._closed:
-            return
-        self._dirty = True
-        if self._task is None or self._task.done():
-            self._task = asyncio.get_event_loop().create_task(self._run())
-
-    def close(self) -> None:
-        self._closed = True
-
-    async def _run(self) -> None:
-        while self._dirty and not self._closed:
-            await asyncio.sleep(self._delay)     # 0 = run right away
-            if self._closed:
-                return
-            self._dirty = False
-            try:
-                self.started.emit()
-                result = await self._evaluate(self._take_snapshot())
-            except Exception as exc:
-                if not self._closed:
-                    self.failed.emit(format_error(exc))
-            else:
-                if not self._dirty and not self._closed:
-                    self.finished.emit(result)
-            await asyncio.sleep(self._cooldown)  # cool-down: merge further edits
-
-
-class ExecutionSession(QObject):
-    """Run a document: owns the worker, the scheduler and computed state."""
-
-    statusChanged = Signal(str, bool)
-
-    def __init__(self, document: GraphDocument, parent: QObject | None = None) -> None:
-        super().__init__(parent=parent)
-        self.document = document
-        self.graph = ComputedGraphModel(document.graph, parent=self)
-        self.operators = QStringListModel(self)
-        self._closed = False
-        self._current: NodeId | None = None
-
-        tasks: TaskQueue = Queue()
-        self._worker = ExecutorWorker(tasks)
-        self._client = ExecutorClient(tasks)
-        self._worker.start()
-
-        self._scheduler = Scheduler(document.snapshot, self._evaluate, parent=self)
-        self._scheduler.started.connect(self._report_started)
-        self._scheduler.finished.connect(self._apply)
-        self._scheduler.failed.connect(self._report_failure)
-
-        graph = document.graph
-        self._bindings = (
-            (document.edited, self._scheduler.request),
-            (graph.nodesRemoved, self._on_nodes_removed),
-            (graph.inletDataChanged, self._on_inlet_data_changed),
-            (graph.linksAdded, self._on_links_changed),
-            (graph.linksRemoved, self._on_links_changed),
-        )
-        for signal, slot in self._bindings:
-            signal.connect(slot)
-
-    def _invalidate(self, nodes: Iterable[NodeName]) -> None:
-        """Mark nodes and their descendants dirty and drop their cached results."""
-        graph = self.document.graph.toPlainGraph()
-        dirty = dirty_nodes(graph, (NodeId(str(name)) for name in nodes))
-        if not dirty:
-            return
-        self._client.delete_cache(dirty)
-        for node in dirty:
-            self.graph.setStatus(node.id, DirtyStatus())
-
-    def _on_inlet_data_changed(self, node: NodeName, *_args: object) -> None:
-        self._invalidate([node])
-
-    def _on_links_changed(self, links: tuple[DirectionalLinkId, ...]) -> None:
-        self._invalidate(link[2] for link in links)
-
-    def _on_nodes_removed(self, nodes: tuple[NodeName, ...]) -> None:
-        # Downstream nodes were already invalidated when the node's links were removed.
-        self._client.delete_cache(NodeId(str(node)) for node in nodes)
-
-    def setCurrentNode(self, node: NodeName | None, *_args: object) -> None:
-        """Execute the graph with the current node as the root; with no current node, execute nothing."""
-        current = NodeId(str(node)) if node is not None else None
-        if current == self._current:
-            return
-        self._current = current
-        self._scheduler.request()
-
-    async def _evaluate(self, snapshot: Snapshot) -> Evaluation:
-        # The script is still loaded without a current node, so signatures stay available.
-        current = self._current
-        targets = (current,) if current in set(snapshot.graph.nodes()) else ()
-        return await self._client.evaluate(snapshot, targets)
-
-    def run(self) -> None:
-        self._scheduler.request()
-
-    def close(self) -> None:
-        """Stop the worker. Waits for an evaluation that is already running."""
-        if self._closed:
-            return
-        self._closed = True
-        for signal, slot in self._bindings:
-            signal.disconnect(slot)
-        self._scheduler.close()
-        self._worker.close()
-
-    def _report_started(self) -> None:
-        self.statusChanged.emit("Evaluating...", False)
-
-    def _report_failure(self, message: str) -> None:
-        self.statusChanged.emit(message, True)
-
-    def _apply(self, result: Evaluation) -> None:
-        self.operators.setStringList(
-            sorted(handle.name for handle in result.signatures)
-        )
-        self.graph.setSignatures(result.signatures)
-
-        for node_id in result.invalidated:
-            self.graph.setStatus(node_id.id, DirtyStatus())
-
-        error = result.error
-        for node_id, status in result.statuses.items():
-            self.graph.setStatus(node_id.id, status)
-            if error is None and isinstance(status, FailedStatus):
-                error = f"Execution stopped: {status.reason}"
-
-        self.statusChanged.emit(self._summary(error), error is not None)
-
-    def _summary(self, error: str | None) -> str:
-        if error is not None:
-            return error
-        if self._current is None:
-            return "Select a node to execute it"
-        return "Graph executed successfully"
 
 
 ########
