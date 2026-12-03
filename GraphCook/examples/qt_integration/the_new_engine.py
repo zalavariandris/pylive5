@@ -37,14 +37,20 @@ class ExecutorWorker(Thread):
     def __init__(self, tasks: Queue) -> None:
         super().__init__()
         self._tasks = tasks
+        self._function_cache: dict[str, Callable] = {}
 
     def run(self) -> None:
         ...
 
-    async def execute_script(self, script: str) -> dict[str, Any]:
-        ...
+    async def execute_script(self, script: str) -> dict[OperatorHandle, OperatorSignature]:
+        new_functions = _execute_script(script)
+        self._function_cache = new_functions
+        return {
+            OperatorHandle(name): OperatorSignature.from_func(func, revision=-1)
+            for name, func in new_functions.items()
+        }
 
-    async def execute_graph(self, ...):
+    async def execute_graph(self, graph: Graph, nodes: list[NodeId]):
         ...
 
     def close(self) -> None:
@@ -54,7 +60,7 @@ class ExecutorWorker(Thread):
 def format_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
-def _execute_script(script: str) -> dict[str, Any]:
+def _execute_script(script: str) -> dict[str, Callable]:
     namespace:dict[str, Any] = {}
     exec(script, namespace)
     new_functions = {
@@ -75,15 +81,14 @@ class ExecutionSession:
         self.current_node: ObservableValue[NodeId | None] = ObservableValue(None)
 
         # invalidator
-        self._is_script_dirty: bool = False
+        
         self._operators_dirty: set[str] = set()
         def mark_script_dirty_and_schedule_execution(change: ValueChange) -> None:
+            # mark operators affected by script changes as dirty
             new_script = change.get('new', '')
             old_script = change.get('old', '')
             diff:FunctionsDiff = ast_functions_diff(old_script, new_script)
-
-            # mark script dirty / invalidate script
-            self._is_script_dirty = True
+            self._operators_dirty |= set(diff.added) | set(diff.changed) | set(diff.removed)
 
             # schedule execution for dirty script
             self.schedule_execution()
