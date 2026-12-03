@@ -696,7 +696,7 @@ class EngineWindow(QMainWindow):
 
         # - graph
         self.editor = DirectionalGraphView5()
-        self.editor.requestNode.connect(lambda scene_pos, source: 
+        self.editor.nodeRequested.connect(lambda scene_pos, source: 
             self._handle_node_request(scene_pos=scene_pos, source=source)
         )
         self.editor.requestLink.connect(lambda source, outlet, target, inlet:

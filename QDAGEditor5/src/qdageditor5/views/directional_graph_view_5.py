@@ -137,7 +137,7 @@ def _bounding_rect(rects: list[QRectF]) -> QRectF:
 
 class DirectionalGraphView5(QFrame):
     requestLink = Signal(object, object, object, object) # source, outlet, target, inlet
-    requestNode = Signal(QPointF, object) # scene_pos, tuple[NodeName, OutletName] | None
+    nodeRequested = Signal(QPointF, object) # scene_pos, tuple[NodeName, OutletName] | None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -992,7 +992,7 @@ class DirectionalGraphView5(QFrame):
     # events
     def mouseDoubleClickEvent(self, event: QMouseEvent, /):
         scene_pos = self.mapToScene(event.pos())
-        self.requestNode.emit(scene_pos, None)
+        self.nodeRequested.emit(scene_pos, None)
 
     def paintEvent(self, event:QPaintEvent, /):
         super().paintEvent(event)
@@ -1373,7 +1373,7 @@ class DirectionalGraphView5(QFrame):
                         self._hovered_item = None # todo: removing this line will result in an error. Investigate. I dont like this solution. Maybe Hovering Should be a tool as well.
                         source, outlet = self._tool._source[1]
                         scene_pos = self.mapToScene(event.pos())
-                        self.requestNode.emit(scene_pos, ('outlet', (source, outlet)))
+                        self.nodeRequested.emit(scene_pos, ('outlet', (source, outlet)))
                         self._tool = None
 
                     case ('inlet', _), None:
@@ -1384,7 +1384,7 @@ class DirectionalGraphView5(QFrame):
                         self._hovered_item = None # todo: removing this line will result in an error. Investigate. I dont like this solution. Maybe Hovering Should be a tool as well.
                         target, inlet = self._tool._source[1]
                         scene_pos = self.mapToScene(event.pos())
-                        self.requestNode.emit(scene_pos, ('inlet', (target, inlet)))
+                        self.nodeRequested.emit(scene_pos, ('inlet', (target, inlet)))
                         self._tool = None
 
                     case ('head', _), None:
@@ -1588,7 +1588,7 @@ if __name__ == "__main__":
     for i in range(2):
         view = DirectionalGraphView5()
         view.requestLink.connect(link_nodes)
-        view.requestNode.connect(add_node)
+        view.nodeRequested.connect(add_node)
         view.setModel(model)
         view.setSelectionModel(selection)
         layout.addWidget(view)

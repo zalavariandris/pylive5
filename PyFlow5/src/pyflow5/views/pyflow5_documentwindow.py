@@ -99,7 +99,7 @@ class PyFlow5DocumentWindow(QWidget):
         
         # Graph View
         self._graph_view = DirectionalGraphView5(self)
-        self._graph_view.requestNode.connect(lambda scene_pos, source: 
+        self._graph_view.nodeRequested.connect(lambda scene_pos, source: 
             self.openOperatorDialog(scene_pos=scene_pos, source=source)
         )
         self._graph_view.requestLink.connect(lambda source, outlet, target, inlet:

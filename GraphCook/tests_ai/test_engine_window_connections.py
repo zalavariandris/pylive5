@@ -64,7 +64,7 @@ def test_window_without_model_has_no_active_document_actions(window: editor.Eage
         window.document_actions.save_action, window.document_actions.save_as_action,
     ):
         assert not action.isEnabled()
-    window.graph_edit.requestNode.emit(QPointF(), None)
+    window.graph_edit.nodeRequested.emit(QPointF(), None)
     window.graph_edit.requestLink.emit("source", "out", "target", "value")
     window.document_actions.save()
     window.document_actions.save_as()

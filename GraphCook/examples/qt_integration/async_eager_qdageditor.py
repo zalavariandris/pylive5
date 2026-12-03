@@ -707,7 +707,7 @@ class Window(QMainWindow):
 
         self.editor1.setModel(self.model)
         self.editor1.setSelectionModel(self.selection)
-        self.editor1.requestNode.connect(lambda pos, source, editor=self.editor1: 
+        self.editor1.nodeRequested.connect(lambda pos, source, editor=self.editor1: 
             self.new_node(pos, source, editor))
         self.editor1.requestLink.connect(lambda src, outlet, dst, inlet: 
             self.model.addLinks([(src, outlet, dst, inlet)]))

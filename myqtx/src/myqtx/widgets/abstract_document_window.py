@@ -13,8 +13,8 @@ from qtpy.QtWidgets import (
     QFileDialog, QLabel, QMenuBar, QMessageBox, QPushButton, QSizePolicy, QStackedWidget,
     QToolButton, QVBoxLayout, QWidget,
 )
-from abc import ABCMeta, abstractmethod
 
+from myqtx.abstractqobjectmeta import AbstractQObjectMeta
 
 @dataclass(frozen=True)
 class FileStamp:
@@ -58,15 +58,9 @@ class DocumentEntry(Generic[DocumentT]):
     path: Path | None = None
     file_stamp: FileStamp | None = None
 
+from abc import abstractmethod
 
-class _AbstractQObjectMeta(ABCMeta, type(QObject)):
-    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        if cls.__abstractmethods__:
-            names = ", ".join(sorted(cls.__abstractmethods__))
-            raise TypeError(
-                f"Cannot instantiate {cls.__name__}; implement: {names}"
-            )
-        return super().__call__(*args, **kwargs)
+
 
 
 class PlaceholderWidget(QWidget):
@@ -95,7 +89,7 @@ class PlaceholderWidget(QWidget):
         self.layout().addWidget(button)
 
 
-class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=_AbstractQObjectMeta):
+class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObjectMeta):
     """File actions and session persistence for one active document.
 
     Subclasses create, serialize, and destroy models through hooks.

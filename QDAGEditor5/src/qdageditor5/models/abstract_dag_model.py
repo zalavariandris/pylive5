@@ -15,9 +15,16 @@ from qtpy.QtCore import (
 
 import networkx as nx
 
-
-class _AbstractQObjectMeta(type(QObject), ABCMeta):
-    pass
+from abc import ABCMeta, abstractmethod
+from myqtx.abstractqobjectmeta import AbstractQObjectMeta as _AbstractQObjectMeta
+# class _AbstractQObjectMeta(ABCMeta, type(QObject)):
+#     def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+#         if cls.__abstractmethods__:
+#             names = ", ".join(sorted(cls.__abstractmethods__))
+#             raise TypeError(
+#                 f"Cannot instantiate {cls.__name__}; implement: {names}"
+#             )
+#         return super().__call__(*args, **kwargs)
 
 type NodeName = Hashable
 type InletName = Hashable
@@ -119,6 +126,7 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent=parent)
+        
         # message queue for batching operations
         self._message_queue: list[GraphMessage] = []
 
@@ -293,7 +301,6 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
             raise ValueError(f"Target node {v!r} does not exist in the model.")
         if in_ not in self.inlets(v):
             raise ValueError(f"Inlet {in_!r} does not exist for target node {v!r}.")
-
 
     def _beginAddLinks(self, links: Iterable[DirectionalLinkId]) -> None:
         """Begin the process of adding multiple links at once.
