@@ -3,7 +3,7 @@ import time
 from typing import Callable, Iterable, TypedDict, Any, cast
 
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
-from qtpy.QtCore import QAbstractListModel, QObject, QPointF
+from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSize
 
 from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDict, ValueChange
 from graphcook.core.graph import Graph, Link, descendants
@@ -677,6 +677,47 @@ class EngineView(QWidget):
         self, source: NodeName, outlet: OutletName, target: NodeName, inlet: InletName,
     ) -> None:
         self._graphmodel.addLink(source, outlet, target, inlet)
+
+from myqtx.widgets.abstract_document_window import AbstractDocumentWindow
+import json
+class MainWindow(AbstractDocumentWindow[ExecutionSession]):
+        file_filter = "GraphCook documents (*.cook.json)"
+
+        def sizeHint(self) -> QSize:
+            return QSize(1400, 950)
+
+        def deserializeDocumentModel(self, data: bytes | None) -> ExecutionSession:
+            if data is None:
+                return ExecutionSession()
+            data = json.loads(data.decode("utf-8"))
+            return ExecutionSession(...)
+
+        def createDocumentView(self, document: ExecutionSession) -> EngineView:
+            view = EngineView()
+            session = ExecutionSession(document, parent=view)
+            try:
+                view.setSession(session)
+            except Exception:
+                session.close()
+                view.deleteLater()
+                raise
+            return view
+
+        def serializeDocumentModel(self, document: ExecutionSession) -> bytes:
+            return json.dumps(
+                document.config().asdict(), indent=2, ensure_ascii=False
+            ).encode("utf-8")
+
+        def destroyDocumentModel(self, document: ExecutionSession) -> None:
+            document.deleteLater()
+
+        def destroyDocumentView(self, view: QWidget) -> None:
+            if isinstance(view, EngineView):
+                session = view.session()
+                view.setSession(None)
+                if session is not None:
+                    session.close()
+            view.deleteLater()
 
         
 if __name__ == "__main__":
