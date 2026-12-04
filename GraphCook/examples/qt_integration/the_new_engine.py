@@ -133,17 +133,7 @@ class ExecutionSession(Thread):
                 changed_nodes |= set([link.target for link in link_changes.get('added', {})])
                 changed_nodes |= set([link.target for link in link_changes.get('removed', {})])
                 
-            downstream_nodes = set().union(
-                changed_nodes, 
-                *[
-                    set(descendants(self.graph, node_id)) 
-                    for node_id in changed_nodes
-                ]
-            )
-            print("downstream nodes: ", downstream_nodes)
-            self.statuses.update({node_id: DirtyStatus() for node_id in downstream_nodes})
-            for node_id in downstream_nodes:
-                self.node_cache.remove(node_id)
+            self._invalidate_nodes(*changed_nodes)
 
             # schedule execution for dirty nodes
             # self._schedule_execution()
@@ -157,12 +147,25 @@ class ExecutionSession(Thread):
         self.statuses: ObservableDict[NodeId, NodeStatus] = ObservableDict()
         self.node_cache = MemoryCache()
 
+    def _invalidate_nodes(self, *nodes: NodeId):
+        # invalidate nodes and their descendants.
+        # set status to diry, and clear the nodecache
+        downstream_nodes:set[NodeId] = set().union(
+            set(nodes), 
+            *[
+                set(descendants(self.graph, nid)) 
+                for nid in nodes
+            ]
+        )
+        self.statuses.update({nid: DirtyStatus() for nid in downstream_nodes})
+        for nid in downstream_nodes:
+            self.node_cache.remove(nid)
+
     def run(self)->None:
         delay = 0.0
         cooldown = 1/60
         operators_cache: dict[OperatorHandle, Callable] = {}
-        
-        
+
 
         print("Starting engine run loop")
 
@@ -229,9 +232,10 @@ class ExecutionSession(Thread):
                         nodes_with_changed_operators.update(descendants(self.graph, node_id))
 
                     # invalidate the nodes
-                    self.statuses.update({node_id: DirtyStatus() for node_id in nodes_with_changed_operators})
-                    for node_id in nodes_with_changed_operators:
-                        self.node_cache.remove(node_id)
+                    self._invalidate_nodes(*nodes_with_changed_operators)
+                    # self.statuses.update({node_id: DirtyStatus() for node_id in nodes_with_changed_operators})
+                    # for node_id in nodes_with_changed_operators:
+                    #     self.node_cache.remove(node_id)
                     
 
             # EXECUTE GRAPH
@@ -456,7 +460,7 @@ class SessionGraphModel(AbstractDAGModel):
                     case Qt.ItemDataRole.EditRole:
                         node_id = self._mapToSource(node_name)
                         status: NodeStatus | None = self._session.statuses.get(node_id)
-                        return str(status)
+                        return status
             case _:
                 return None
 
@@ -572,6 +576,37 @@ from qdageditor5.views.graph_view_with_inspector import GraphViewWithInspector
 from qdageditor5.views.node_data_viewer import NodeDataViewer
 from myqtx.selection_dialog_view import SelectionDialog
 from qtpy.QtGui import QAction
+from qdageditor5.views.node_data_viewer import NodeDataViewerDelegate
+from myqtx.widgets import DisplayWidget
+class EagerNodeDataDelegate(NodeDataViewerDelegate):
+    """Creates, fills and destroys the editor that displays a node's data."""
+
+    def createEditor(
+        self, parent: QWidget | None, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> DisplayWidget:
+        return DisplayWidget(parent)
+
+    def setEditorData(
+        self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> None:
+        status = model.nodeData(node, column, Qt.ItemDataRole.EditRole)
+        match status:
+            case SucceededStatus() as success:
+                editor.display(success.value)
+            case FailedStatus() as failed:
+                editor.display(failed.reason)
+            case _:
+                editor.display(f"{status!r}")
+
+    def setModelData(
+        self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> None:
+        pass
+
+    def destroyEditor(self, editor: QWidget) -> None:
+        editor.setParent(None)  # leave the layout at once, deleteLater is deferred
+        editor.deleteLater()
+
 class EngineView(QWidget):
     def __init__(self, session: ExecutionSession, parent=None):
         super().__init__(parent)
@@ -585,6 +620,7 @@ class EngineView(QWidget):
         main_layout.addWidget(splitter)
 
         self._script_view = ScriptView(session=session)
+    
         splitter.addWidget(self._script_view)
 
         self._graphmodel:SessionGraphModel = SessionGraphModel(session=session)
@@ -592,6 +628,7 @@ class EngineView(QWidget):
         self._selection.currentNodeChanged.connect(lambda node_name, prev: 
             self._session.current_node.set(self._graphmodel._mapToSource(node_name)))
         self._graphview = GraphViewWithInspector()
+
         self._graphview.setModel(self._graphmodel)
         self._graphview.setSelectionModel(self._selection)
         self._graphview.nodeRequested.connect(self.open_new_node_dialog)
@@ -599,6 +636,8 @@ class EngineView(QWidget):
         splitter.addWidget(self._graphview)
         
         self._node_data_viewer = NodeDataViewer()
+        self._node_data_viewer.setDelegate(EagerNodeDataDelegate())
+        
         self._node_data_viewer.setDisplayColumn(1)
         self._node_data_viewer.setModel(self._graphmodel)
         self._node_data_viewer.setSelectionModel(self._selection)
