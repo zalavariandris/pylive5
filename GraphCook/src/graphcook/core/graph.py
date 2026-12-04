@@ -108,15 +108,17 @@ class Graph(Generic[NodeKeyT, AttributesT]):
 
     def __init__(self, graph:GraphProtocol[NodeKeyT, AttributesT]|None = None) -> None:
         super().__init__()
+
+
+        self._nodes: dict[NodeKeyT, dict[str, object]] = {}
+        self._inputs: dict[NodeKeyT, dict[str, NodeKeyT]] = {} # [dst, [inlet: source]]
+        self._outputs: dict[NodeKeyT, dict[NodeKeyT, set[str]]] = {} # [src, [dst: {in1, in2, ...}]]
+
         if graph is not None:
             for node in graph.nodes():
                 self.add_node(node, graph.attributes(node))
             for link in graph.links():
                 self.add_link(link.source, link.target, link.inlet)
-
-        self._nodes: dict[NodeKeyT, dict[str, object]] = {}
-        self._inputs: dict[NodeKeyT, dict[str, NodeKeyT]] = {} # [dst, [inlet: source]]
-        self._outputs: dict[NodeKeyT, dict[NodeKeyT, set[str]]] = {} # [src, [dst: {in1, in2, ...}]]
 
     # read
     def nodes(self) -> tuple[NodeKeyT, ...]:

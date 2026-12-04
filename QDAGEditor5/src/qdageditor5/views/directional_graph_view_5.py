@@ -996,90 +996,94 @@ class DirectionalGraphView5(QFrame):
 
     def paintEvent(self, event:QPaintEvent, /):
         super().paintEvent(event)
-        painter = QPainter(self)
-        painter.save()
-        painter.setWorldTransform(self._sceneTransform(), False)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._model is None:
             return
+        
+        painter = QPainter(self)
+        try:
+            painter.save()
+            painter.setWorldTransform(self._sceneTransform(), False)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        dirty_scene_rect = self.mapToScene(QRectF(event.rect()))
+            dirty_scene_rect = self.mapToScene(QRectF(event.rect()))
 
-        # draw links
-        for link in self._model.links():
-            if isinstance(self._tool, LinkingToolData) and link == self._tool._source[1]:
-                continue # skip drawing the link if is being dragged by the tool
-            if dirty_scene_rect.intersects(self._linkSceneRect(link)):
-                link_option = QStyleOptionViewItem()
-                link_option.initFrom(self)
-                link_option.state = QStyle.StateFlag.State_Enabled
-                if ('head', link) == self._hovered_item or ('tail', link) == self._hovered_item:
-                    link_option.state |= QStyle.StateFlag.State_MouseOver
+            # draw links
+            for link in self._model.links():
+                if isinstance(self._tool, LinkingToolData) and link == self._tool._source[1]:
+                    continue # skip drawing the link if is being dragged by the tool
+                if dirty_scene_rect.intersects(self._linkSceneRect(link)):
+                    link_option = QStyleOptionViewItem()
+                    link_option.initFrom(self)
+                    link_option.state = QStyle.StateFlag.State_Enabled
+                    if ('head', link) == self._hovered_item or ('tail', link) == self._hovered_item:
+                        link_option.state |= QStyle.StateFlag.State_MouseOver
 
-                self._paintLink(painter, link_option, link)
+                    self._paintLink(painter, link_option, link)
 
-        # draw nodes and ports
-        for node in self._model.nodes():
-            node_option = self._nodeStyleOption(node)
-            node_rect = self._nodeSceneRect(node_option, node)
-            if dirty_scene_rect.intersects(node_rect):
-                painter.save()
-                self._paintNode(painter, option=node_option, node=node)
-                painter.restore()
-
-            for inlet in self._model.inlets(node):
-                inlet_rect = self._inletSceneRect(node, inlet)
-                if inlet_rect is not None and dirty_scene_rect.intersects(inlet_rect):
-                    inlet_option = QStyleOptionViewItem()
-                    inlet_option.initFrom(self)
-                    inlet_option.state = QStyle.StateFlag.State_Enabled
-                    if ('inlet', (node, inlet)) == self._hovered_item:
-                        inlet_option.state |= QStyle.StateFlag.State_MouseOver
-
-                    # highlight ports involved in linking
-                    if isinstance(self._tool, LinkingToolData):
-                        if self._tool._source == ('inlet', (node, inlet)) or self._tool._target == ('inlet', (node, inlet)):
-                            inlet_option.state |= QStyle.StateFlag.State_MouseOver
-                            
-                    
+            # draw nodes and ports
+            for node in self._model.nodes():
+                node_option = self._nodeStyleOption(node)
+                node_rect = self._nodeSceneRect(node_option, node)
+                if dirty_scene_rect.intersects(node_rect):
                     painter.save()
-                    self._paintInlet(painter, inlet_option, node, inlet)
+                    self._paintNode(painter, option=node_option, node=node)
                     painter.restore()
 
-            for outlet in self._model.outlets(node):
-                outlet_rect = self._outletRect(node, outlet)
-                if dirty_scene_rect.intersects(outlet_rect):
-                    outlet_option = QStyleOptionViewItem()
-                    outlet_option.initFrom(self)
-                    outlet_option.state = QStyle.StateFlag.State_Enabled
-                    if ('outlet', (node, outlet)) == self._hovered_item:
-                        outlet_option.state |= QStyle.StateFlag.State_MouseOver
+                for inlet in self._model.inlets(node):
+                    inlet_rect = self._inletSceneRect(node, inlet)
+                    if inlet_rect is not None and dirty_scene_rect.intersects(inlet_rect):
+                        inlet_option = QStyleOptionViewItem()
+                        inlet_option.initFrom(self)
+                        inlet_option.state = QStyle.StateFlag.State_Enabled
+                        if ('inlet', (node, inlet)) == self._hovered_item:
+                            inlet_option.state |= QStyle.StateFlag.State_MouseOver
 
-                    # highlight ports involved in linking
-                    if isinstance(self._tool, LinkingToolData):
-                        if self._tool._source == ('outlet', (node, outlet)) or self._tool._target == ('outlet', (node, outlet)):
+                        # highlight ports involved in linking
+                        if isinstance(self._tool, LinkingToolData):
+                            if self._tool._source == ('inlet', (node, inlet)) or self._tool._target == ('inlet', (node, inlet)):
+                                inlet_option.state |= QStyle.StateFlag.State_MouseOver
+                                
+                        
+                        painter.save()
+                        self._paintInlet(painter, inlet_option, node, inlet)
+                        painter.restore()
+
+                for outlet in self._model.outlets(node):
+                    outlet_rect = self._outletRect(node, outlet)
+                    if dirty_scene_rect.intersects(outlet_rect):
+                        outlet_option = QStyleOptionViewItem()
+                        outlet_option.initFrom(self)
+                        outlet_option.state = QStyle.StateFlag.State_Enabled
+                        if ('outlet', (node, outlet)) == self._hovered_item:
                             outlet_option.state |= QStyle.StateFlag.State_MouseOver
 
-                    
+                        # highlight ports involved in linking
+                        if isinstance(self._tool, LinkingToolData):
+                            if self._tool._source == ('outlet', (node, outlet)) or self._tool._target == ('outlet', (node, outlet)):
+                                outlet_option.state |= QStyle.StateFlag.State_MouseOver
+
+                        
+                        painter.save()
+                        self._paintOutlet(painter, outlet_option, node, outlet)
+                        painter.restore()
+
+            # paint tools
+            match self._tool:
+                case RectSelectionToolData():
+                    selection_rect = QRectF(self._tool._start_pos, self._tool._end_pos).normalized()
                     painter.save()
-                    self._paintOutlet(painter, outlet_option, node, outlet)
+                    painter.setPen(QPen(Qt.PenStyle.DashLine))
+                    painter.drawRect(selection_rect)
                     painter.restore()
 
-        # paint tools
-        match self._tool:
-            case RectSelectionToolData():
-                selection_rect = QRectF(self._tool._start_pos, self._tool._end_pos).normalized()
-                painter.save()
-                painter.setPen(QPen(Qt.PenStyle.DashLine))
-                painter.drawRect(selection_rect)
-                painter.restore()
+                case LinkingToolData():
+                    painter.save()
+                    self._paintDraftLink(painter)
+                    painter.restore()
 
-            case LinkingToolData():
-                painter.save()
-                self._paintDraftLink(painter)
-                painter.restore()
-
-        painter.restore()
+            painter.restore()
+        finally:
+            painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         # handle mouseClick events

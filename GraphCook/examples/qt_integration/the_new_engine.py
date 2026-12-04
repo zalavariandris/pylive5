@@ -91,7 +91,7 @@ def _die_on_thread_exception(args: threading.ExceptHookArgs) -> None:
     os._exit(1)
 threading.excepthook = _die_on_thread_exception
 
-
+from graphcook.core.cache import MemoryCache
 class ExecutionSession(Thread):
     def __init__(self, script: str="", graph:Graph[NodeId, _NodeConfig]=Graph())->None:
         super().__init__(daemon=True)
@@ -121,41 +121,48 @@ class ExecutionSession(Thread):
             
         self.script.listen(mark_script_dirty_and_schedule_execution)
 
-        # def mark_downstream_node_changes_dirty_and_schedule_execution(change: GraphChange):
-        #     # mark downstream nodes dirty
-        #     changed_nodes = set()
-        #     if node_changes:=change.get('nodes'):
-        #         changed_nodes |= set(node_changes.get('added', {}).keys())
-        #         changed_nodes |= set(node_changes.get('updated', {}).keys())
+        def mark_downstream_node_changes_dirty_and_schedule_execution(change: GraphChange):
+            # mark downstream nodes dirty
+            changed_nodes = set()
+            if node_changes:=change.get('nodes'):
+                changed_nodes |= set(node_changes.get('added', {}).keys())
+                changed_nodes |= set(node_changes.get('updated', {}).keys())
 
-        #     if link_changes:=change.get('links'):
-        #         changed_nodes |= set([link.target for link in link_changes.get('added', {})])
-        #         changed_nodes |= set([link.target for link in link_changes.get('removed', {})])
+            print("changed links: ", change.get('links', {}))
+            if link_changes:=change.get('links'):
+                changed_nodes |= set([link.target for link in link_changes.get('added', {})])
+                changed_nodes |= set([link.target for link in link_changes.get('removed', {})])
                 
-        #     downstream_nodes = set().union(*[
-        #         set(descendants(self.graph, node_id)) 
-        #         for node_id in changed_nodes
-        #     ])
+            downstream_nodes = set().union(
+                changed_nodes, 
+                *[
+                    set(descendants(self.graph, node_id)) 
+                    for node_id in changed_nodes
+                ]
+            )
+            print("downstream nodes: ", downstream_nodes)
+            self.statuses.update({node_id: DirtyStatus() for node_id in downstream_nodes})
+            for node_id in downstream_nodes:
+                self.node_cache.remove(node_id)
 
-        #     self.statuses.update({node_id: DirtyStatus() for node_id in downstream_nodes})
+            # schedule execution for dirty nodes
+            # self._schedule_execution()
 
-        #     # schedule execution for dirty nodes
-        #     self._schedule_execution()
+        self.graph.listen(lambda change: mark_downstream_node_changes_dirty_and_schedule_execution(change))
 
-        # self.graph.listen(lambda change: mark_downstream_node_changes_dirty_and_schedule_execution(change))
-
-
+        # self.current_node.listen(lambda change: -> if current_node is _dirty, trigger execution)
         # execution state
         self.script_status: ObservableValue[NodeStatus] = ObservableValue(DirtyStatus())
         self.operator_catalog: ObservableDict[OperatorHandle, OperatorSignature] = ObservableDict()
         self.statuses: ObservableDict[NodeId, NodeStatus] = ObservableDict()
+        self.node_cache = MemoryCache()
 
     def run(self)->None:
         delay = 0.0
         cooldown = 1/60
         operators_cache: dict[OperatorHandle, Callable] = {}
-        from graphcook.core.cache import MemoryCache
-        node_cache = MemoryCache()
+        
+        
 
         print("Starting engine run loop")
 
@@ -165,20 +172,25 @@ class ExecutionSession(Thread):
 
             # EXECUTE OPERATORS
             if self._script_dirty:
+                print("Executing script...")
                 updated_operators: set[OperatorHandle] = set()
                 removed_operators: set[OperatorHandle] = set()
                 begin = time.perf_counter()
                 try:
                     new_functions: dict[str, Callable] = _execute_script(self.script.get())
-                    operators_cache = {OperatorHandle(name): func for name, func in new_functions.items()}
+                    
                 except BaseException as e:
                     print(f"Error executing script: {e}")
-                    new_operators = {}
+                    new_signatures = {}
                     self._script_dirty = False
                     self.script_status.set(FailedStatus(reason=e))
                     
                 else:
-                    new_operators = {
+                    operators_cache = {
+                        OperatorHandle(name): func 
+                        for name, func in new_functions.items()
+                    }
+                    new_signatures = {
                         OperatorHandle(name): OperatorSignature.from_func(func, revision=-1)
                         for name, func in new_functions.items()
                     }
@@ -186,44 +198,52 @@ class ExecutionSession(Thread):
 
                     # find diff operators
                     with self._lock:
-                        new_operator_keys = set(new_operators.keys()) - set(self.operator_catalog.keys())
-                        removed_operators = set(self.operator_catalog.keys()) - set(new_operators.keys())
-                        updated_operators = set(new_operators.keys()) & set(self._operators_dirty)
+                        new_operator_keys = set(new_signatures.keys()) - set(self.operator_catalog.keys())
+                        removed_operators = set(self.operator_catalog.keys()) - set(new_signatures.keys())
+                        updated_operators = set(new_signatures.keys()) & set(self._operators_dirty)
 
-                        for new_op in new_operators:
-                            self.operator_catalog[new_op] = new_operators[new_op]
+                        for new_op in new_signatures:
+                            self.operator_catalog[new_op] = new_signatures[new_op]
 
                         for removed_op in removed_operators:
                             del self.operator_catalog[removed_op]
 
                         for updated_op in updated_operators:
-                            self.operator_catalog[updated_op] = new_operators[updated_op]
+                            self.operator_catalog[updated_op] = new_signatures[updated_op]
 
                         self.script_status.set(SucceededStatus(value=None, duration_seconds=time.perf_counter() - begin))
 
                 # find nodes using the updated or removed operators
                 # .... note: consider using an operator_index_mapping to quickly find affected nodes for each operator
                 with self._lock:
-                    affected_nodes = set()
+                    nodes_with_changed_operators = set()
                     for node_id in self.graph.nodes():
                         node_attributes = self.graph.attributes(node_id)
                         if node_attributes['__operator__'] in updated_operators:
-                            affected_nodes.add(node_id)
+                            nodes_with_changed_operators.add(node_id)
                         if node_attributes['__operator__'] in removed_operators:
-                            affected_nodes.add(node_id)
+                            nodes_with_changed_operators.add(node_id)
+
+                    # include descendants as well
+                    for node_id in list(nodes_with_changed_operators):
+                        nodes_with_changed_operators.update(descendants(self.graph, node_id))
 
                     # invalidate the nodes
-                    for node_id in affected_nodes:
-                        self.statuses[node_id] = DirtyStatus()
+                    self.statuses.update({node_id: DirtyStatus() for node_id in nodes_with_changed_operators})
+                    for node_id in nodes_with_changed_operators:
+                        self.node_cache.remove(node_id)
+                    
 
             # EXECUTE GRAPH
             current_node = self.current_node.get()
 
-            is_current_node_dirty =  current_node is not None and self.statuses.get(current_node) == DirtyStatus()
+            is_current_node_dirty =  current_node is not None and self.statuses.get(current_node, DirtyStatus()) == DirtyStatus()
             if current_node and is_current_node_dirty:
+                print("Execute current node:", current_node)
                 # new_statuses = ->await evaluate upstream un-cached values
                 with self._lock:
                     snapshot:Graph[NodeId, _NodeConfig] = Graph(self.graph)
+
                 new_statuses: dict[NodeId, NodeStatus] = {}
 
                 def record_status(node: NodeId, status: NodeStatus) -> None:
@@ -233,7 +253,7 @@ class ExecutionSession(Thread):
                     results = _execute_graph(
                         snapshot,
                         operators_cache,
-                        cache=node_cache,
+                        cache=self.node_cache,
                         callback=record_status,
                         nodes=[current_node],
                     )
@@ -360,10 +380,13 @@ from qdageditor5.models.abstract_dag_model import (
 
 from unique_names_generator import get_random_name
 class SessionGraphModel(AbstractDAGModel):
+    node_status_changed = Signal(object)
     def __init__(self, session: ExecutionSession, parent=None):
         super().__init__(parent)
         self._session = session
         self._config_graph = self._session.graph
+        self._session.statuses.listen(lambda change: self.node_status_changed.emit(change))
+        self.node_status_changed.connect(self._on_node_statuses_changed)
 
     # Adapter
     def _mapFromSource(self, node_id: NodeId) -> NodeName:
@@ -378,6 +401,23 @@ class SessionGraphModel(AbstractDAGModel):
             "out",
             self._mapFromSource(link.target),
             link.inlet,
+        )
+
+    def _on_node_statuses_changed(self, change: MappingChanges):
+        nodes_needs_update:set[NodeId] = set()
+        for node_id in change.get("added", {}):
+            nodes_needs_update.add(node_id)
+
+        for node_id in change.get("removed", {}):
+            nodes_needs_update.add(node_id)
+
+        for node_id in change.get("updated", {}):
+            nodes_needs_update.add(node_id)
+        print("Nodes needs update:", nodes_needs_update)
+        self.nodesDataChanged.emit(
+            [self._mapFromSource(node_id) for node_id in nodes_needs_update], 
+            [1], 
+            []
         )
 
     # READ
@@ -401,7 +441,22 @@ class SessionGraphModel(AbstractDAGModel):
             case 1:
                 match role:
                     case Qt.ItemDataRole.DisplayRole:
-                        return "<status>"
+                        node_id = self._mapToSource(node_name)
+                        status: NodeStatus | None = self._session.statuses.get(node_id)
+                        match status:
+                            case SucceededStatus() as success:
+                                return f"{success.duration_seconds}s"
+                            case RunningStatus() as running:
+                                return f"..."
+                            case FailedStatus() as failure:
+                                return f"{failure.reason}"
+                            case None:
+                                return "<No Status>"
+                    
+                    case Qt.ItemDataRole.EditRole:
+                        node_id = self._mapToSource(node_name)
+                        status: NodeStatus | None = self._session.statuses.get(node_id)
+                        return str(status)
             case _:
                 return None
 
@@ -544,6 +599,7 @@ class EngineView(QWidget):
         splitter.addWidget(self._graphview)
         
         self._node_data_viewer = NodeDataViewer()
+        self._node_data_viewer.setDisplayColumn(1)
         self._node_data_viewer.setModel(self._graphmodel)
         self._node_data_viewer.setSelectionModel(self._selection)
         splitter.addWidget(self._node_data_viewer)
