@@ -1,3 +1,5 @@
+from qdageditor5.models.abstract_dag_model import AbstractDAGModel
+
 from .directional_graph_view_5 import DirectionalGraphView5
 from .node_inspector_view import NodeInspectorView
 from qtpy.QtCore import Qt
@@ -32,6 +34,14 @@ class GraphViewWithInspector(DirectionalGraphView5):
         self.inspector.setGraphicsEffect(inspector_shadow)
         
         self.inspector.hide()
+
+    def setModel(self, model: AbstractDAGModel | None):
+        super().setModel(model)
+        self.inspector.setModel(model)
+
+    def setSelectionModel(self, selection_model) -> None:
+        super().setSelectionModel(selection_model)
+        self.inspector.setSelectionModel(selection_model)
 
     def _handleCurrentNodeChanged(self, current, previous) -> None:
         print("handle", current, previous)

@@ -87,7 +87,7 @@ def graph_view(qtbot: QtBot) -> tuple[DirectionalGraphView5, HiddenInletsModel]:
     view = DirectionalGraphView5()
     view.resize(800, 650)
     view.setModel(model)
-    view.requestLink.connect(model.add_link)
+    view.linkRequested.connect(model.add_link)
     qtbot.addWidget(view)
     return view, model
 

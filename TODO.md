@@ -1,5 +1,9 @@
 
 ## Features
+- [ ] consider adding a default addNode()->False to the AbstractGraphModel
+      so the view could call it by default n doublclick. make it configurable, similar to how contextMenu behaviour is configured for builtin views (either calling the addNode (overriden to provide a default node factory) or emit a nodeReuqiuested signal)
+- [ ] same for deleting nodes with an action. also a contextmenu?
+- [ ] when no selection model is set for the DirectionalGraphView5 i think selection should still work. check builtin views for this. but GraphViewWithInspector definitelly missing the inspector to show up, when no selection model is set.
 - [x] add initial node data columns to QDagEditor
 - [ ] if QDagEditor has its own ItemRoles, it also has to provide a Graph UserRole, so it wont collide with other user provided roles.
 - [ ] consider supporting multiple data 'columns' for nodes.

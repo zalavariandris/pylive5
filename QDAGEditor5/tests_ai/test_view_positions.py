@@ -214,7 +214,7 @@ def test_endpoint_drop_respects_removal_result(
     original_links = list(model.links())
     link = original_links[0]
     requests: list[DirectionalLinkId] = []
-    view.requestLink.connect(lambda *args: requests.append(args))
+    view.linkRequested.connect(lambda *args: requests.append(args))
 
     def remove_links(links: list[DirectionalLinkId]) -> bool:
         model._beginRemoveLinks(links)

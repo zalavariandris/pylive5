@@ -699,7 +699,7 @@ class EngineWindow(QMainWindow):
         self.editor.nodeRequested.connect(lambda scene_pos, source: 
             self._handle_node_request(scene_pos=scene_pos, source=source)
         )
-        self.editor.requestLink.connect(lambda source, outlet, target, inlet:
+        self.editor.linkRequested.connect(lambda source, outlet, target, inlet:
             self._handle_link_request(source, outlet, target, inlet)
         )
         self.editor.setModel(self.model)

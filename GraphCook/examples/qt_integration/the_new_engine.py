@@ -1,8 +1,8 @@
 from queue import Queue
 import time
-from typing import Callable, Iterable, TypedDict, Any
+from typing import Callable, Iterable, TypedDict, Any, cast
 
-from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
 from qtpy.QtCore import QAbstractListModel, QObject, QPointF
 
 from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDict, ValueChange
@@ -15,6 +15,7 @@ from graphcook.eager_observable_engine import (
     NodeId,
     _execute_provider, 
     _execute_graph,
+    ExecutionResult,
     NodeStatus,
     NodeExecutionError,
 )
@@ -24,8 +25,6 @@ from graphcook.core.execution_status import (
     SucceededStatus, FailedStatus, DirtyStatus, RunningStatus
 )
 from graphcook.eager_observable_engine import OperatorSignature
-from pygraphrt.execution_plan import ExecutionResults
-
 
 
 
@@ -94,17 +93,17 @@ threading.excepthook = _die_on_thread_exception
 
 
 class ExecutionSession(Thread):
-    def __init__(self)->None:
+    def __init__(self, script: str="", graph:Graph[NodeId, _NodeConfig]=Graph())->None:
         super().__init__(daemon=True)
         # config
-        self.script: ObservableValue[str] = ObservableValue("")
-        self.graph: ObservableGraph[NodeId, _NodeConfig] = ObservableGraph()
+        self.script: ObservableValue[str] = ObservableValue(script)
+        self.graph: ObservableGraph[NodeId, _NodeConfig] = ObservableGraph(graph)
         self.current_node: ObservableValue[NodeId | None] = ObservableValue(None)
 
         self._lock = Lock()
 
         # invalidator
-        self._script_dirty: bool = False
+        self._script_dirty: bool = True
         self._operators_dirty: set[str] = set()
         def mark_script_dirty_and_schedule_execution(change: ValueChange) -> None:
             # mark operators affected by script changes as dirty
@@ -147,14 +146,16 @@ class ExecutionSession(Thread):
 
 
         # execution state
-        self.script_status: ObservableValue[DirtyStatus] = ObservableValue(DirtyStatus())
+        self.script_status: ObservableValue[NodeStatus] = ObservableValue(DirtyStatus())
         self.operator_catalog: ObservableDict[OperatorHandle, OperatorSignature] = ObservableDict()
         self.statuses: ObservableDict[NodeId, NodeStatus] = ObservableDict()
 
     def run(self)->None:
         delay = 0.0
         cooldown = 1/60
-        functions: dict[OperatorHandle, OperatorSignature] = {}
+        operators_cache: dict[OperatorHandle, Callable] = {}
+        from graphcook.core.cache import MemoryCache
+        node_cache = MemoryCache()
 
         print("Starting engine run loop")
 
@@ -169,6 +170,7 @@ class ExecutionSession(Thread):
                 begin = time.perf_counter()
                 try:
                     new_functions: dict[str, Callable] = _execute_script(self.script.get())
+                    operators_cache = {OperatorHandle(name): func for name, func in new_functions.items()}
                 except BaseException as e:
                     print(f"Error executing script: {e}")
                     new_operators = {}
@@ -216,20 +218,29 @@ class ExecutionSession(Thread):
 
             # EXECUTE GRAPH
             current_node = self.current_node.get()
+
             is_current_node_dirty =  current_node is not None and self.statuses.get(current_node) == DirtyStatus()
-            if is_current_node_dirty:
+            if current_node and is_current_node_dirty:
                 # new_statuses = ->await evaluate upstream un-cached values
                 with self._lock:
                     snapshot:Graph[NodeId, _NodeConfig] = Graph(self.graph)
-                results:ExecutionResults = _execute_graph(snapshot, self.current_node.get())
+                new_statuses: dict[NodeId, NodeStatus] = {}
 
-                new_statuses = {}
-                for node_id, result in results.outputs:
-                    new_statuses[node_id] = SucceededStatus(value=result)
+                def record_status(node: NodeId, status: NodeStatus) -> None:
+                    new_statuses[node] = status
 
-                for node_id, failure in results.failures:
-                    new_statuses[node_id] = FailedStatus(reason=failure)
-                
+                try:
+                    results = _execute_graph(
+                        snapshot,
+                        operators_cache,
+                        cache=node_cache,
+                        callback=record_status,
+                        nodes=[current_node],
+                    )
+                except NodeExecutionError:
+                    # The callback already recorded FailedStatus.
+                    pass
+
                 # ->await update statuses
                 with self._lock:
                     self.statuses.update(new_statuses)
@@ -259,12 +270,17 @@ class OperatorCatalogModel(QAbstractListModel):
     def rowCount(self, parent=QModelIndex()):
         return len(self._operator_indexes)
 
-    def data(self, index, role=Qt.DisplayRole):
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or not (0 <= index.row() < len(self._operator_indexes)):
             return None
-        if role == Qt.DisplayRole:
-            handle = self._operator_indexes[index.row()]
-            return str(handle.name)
+        
+        match role:
+            case Qt.ItemDataRole.DisplayRole:
+                handle = self._operator_indexes[index.row()]
+                return str(handle.name)
+            case Qt.ItemDataRole.EditRole:
+                handle = self._operator_indexes[index.row()]
+                return handle.name
         return None
     
 ###############
@@ -322,7 +338,6 @@ class ScriptView(QWidget):
                 )
                 self.statusbar.showMessage(f"{failure.reason}")
 
-
     def on_editor_text_changed(self):
         if self._session.script.get() == self._editor_widget.toPlainText():
             return
@@ -350,9 +365,24 @@ class SessionGraphModel(AbstractDAGModel):
         self._session = session
         self._config_graph = self._session.graph
 
+    # Adapter
+    def _mapFromSource(self, node_id: NodeId) -> NodeName:
+        return str(node_id.id)
+
+    def _mapToSource(self, node_name: NodeName) -> NodeId:
+        return NodeId(str(node_name))
+
+    def _mapLinkToSource(self, link: Link[NodeId]) -> DirectionalLinkId:
+        return (
+            self._mapFromSource(link.source),
+            "out",
+            self._mapFromSource(link.target),
+            link.inlet,
+        )
+
     # READ
     def nodes(self) -> Iterable[NodeName]:
-        return tuple(self._session.graph.nodes())
+        return tuple(self._mapFromSource(node_id) for node_id in self._session.graph.nodes())
 
     def nodeColumnCount(self, node: NodeName) -> int:
         return 2
@@ -360,14 +390,35 @@ class SessionGraphModel(AbstractDAGModel):
     def nodeData(self, node_name: NodeName, column:int, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
         match column:
             case 0:
-                return str(node_name)
+                match role:
+                    case Qt.ItemDataRole.DisplayRole:
+                        node_id = self._mapToSource(node_name)
+                        node_data:_NodeConfig = self._config_graph.attributes(node_id)
+                        handle = node_data['__operator__']
+                        if handle is None:
+                            return "<No Op>"
+                        return handle.name
             case 1:
-                return "Some other data"
+                match role:
+                    case Qt.ItemDataRole.DisplayRole:
+                        return "<status>"
             case _:
                 return None
 
     def inlets(self, node: NodeName) -> Iterable[InletName]:
-        return ['in1']
+        node_id = self._mapToSource(node)
+        input_inlets = self._config_graph.attributes(node_id)["kwargs"]
+        linked_inlets = [link.inlet for link in self._config_graph.in_links(node_id)]
+
+        signatures: dict[OperatorHandle, OperatorSignature] = self._session.operator_catalog
+        node_data:_NodeConfig = self._config_graph.attributes(node_id)
+        handle = node_data['__operator__']
+        if handle:
+            signature = signatures.get(handle)
+            declared_inlets = signature.inlets if signature is not None else {}
+        else:
+            declared_inlets = {}
+        yield from dict.fromkeys((*declared_inlets, *input_inlets, *linked_inlets))
 
     def inletData(self, node: NodeName, inlet: InletName, role:int=Qt.ItemDataRole.DisplayRole) -> Any:
         match role:
@@ -383,13 +434,19 @@ class SessionGraphModel(AbstractDAGModel):
         return None
 
     def inLinks(self, target_node: NodeName, inlet: InletName) -> Iterable[DirectionalLinkId]:
-        return []
+        for link in self._config_graph.in_links(self._mapToSource(target_node)):
+            if link.inlet == inlet:
+                yield self._mapLinkToSource(link)
 
     def outLinks(self, source_node: NodeName, outlet: OutletName) -> Iterable[DirectionalLinkId]:
-        return []
+        if outlet != "out":
+            return
+        for link in self._config_graph.out_links(self._mapToSource(source_node)):
+            yield self._mapLinkToSource(link)
 
     def links(self) -> Iterable[DirectionalLinkId]:
-        return []
+        for link in self._config_graph.links():
+            yield self._mapLinkToSource(link)
 
     # CREATE
     def addNode(self, handle: OperatorHandle) -> NodeName:
@@ -405,12 +462,61 @@ class SessionGraphModel(AbstractDAGModel):
         )
         self._endAddNodes()
         return node
-    
+
+    def addLink(
+        self, source: NodeName, outlet: OutletName, target: NodeName, inlet: InletName,
+    ) -> None:
+        source_id = self._mapToSource(source)
+        target_id = self._mapToSource(target)
+        self._beginAddLinks([(source, outlet, target, inlet)])
+        self._config_graph.add_link(source_id, target_id, str(inlet))
+        self._endAddLinks()
+
+    # DELETE
+    def removeNodes(self, nodes: Iterable[NodeName]) -> bool:
+        nodes = tuple(dict.fromkeys(nodes))
+        if not nodes:
+            return True
+        node_ids = tuple(self._mapToSource(node) for node in nodes)
+        existing_nodes = set(self._config_graph.nodes())
+        for node_id in node_ids:
+            if node_id not in existing_nodes:
+                raise KeyError(node_id)
+
+        removed_nodes = set(nodes)
+        self.removeLinks(
+            link for link in self.links()
+            if link[0] in removed_nodes or link[2] in removed_nodes
+        )
+
+        self._beginRemoveNodes(nodes)
+        for node_id in node_ids:
+            self._config_graph.remove_node(node_id)
+        self._endRemoveNodes()
+        return True
+
+    def removeLinks(self, links: Iterable[DirectionalLinkId]) -> bool:
+        links = tuple(dict.fromkeys(links))
+        if not links:
+            return True
+        previous_inlets = {dst: tuple(self.inlets(dst)) for _, _, dst, _ in links}
+
+        self._beginRemoveLinks(links)
+        for src, outlet, dst, inlet in links:
+            self._config_graph.remove_link(
+                self._mapToSource(src), self._mapToSource(dst), cast(str, inlet)
+            )
+        self._endRemoveLinks()
+        for node, inlets in previous_inlets.items():
+            if tuple(self.inlets(node)) != inlets:
+                self.inletsReset.emit(node)
+        return True
+
 from qdageditor5.models.graph_selection_model import GraphSelectionModel
 from qdageditor5.views.graph_view_with_inspector import GraphViewWithInspector
 from qdageditor5.views.node_data_viewer import NodeDataViewer
 from myqtx.selection_dialog_view import SelectionDialog
-
+from qtpy.QtGui import QAction
 class EngineView(QWidget):
     def __init__(self, session: ExecutionSession, parent=None):
         super().__init__(parent)
@@ -420,20 +526,37 @@ class EngineView(QWidget):
         # main_layout.setContentsMargins(0, 0, 0, 0)
         self.setLayout(main_layout)
 
-        splitter = QSplitter(Qt.Horizontal)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        main_layout.addWidget(splitter)
+
         self._script_view = ScriptView(session=session)
         splitter.addWidget(self._script_view)
 
-        self._graphmodel = SessionGraphModel(session=session)
+        self._graphmodel:SessionGraphModel = SessionGraphModel(session=session)
+        self._selection = GraphSelectionModel(self._graphmodel)
+        self._selection.currentNodeChanged.connect(lambda node_name, prev: 
+            self._session.current_node.set(self._graphmodel._mapToSource(node_name)))
         self._graphview = GraphViewWithInspector()
         self._graphview.setModel(self._graphmodel)
+        self._graphview.setSelectionModel(self._selection)
         self._graphview.nodeRequested.connect(self.open_new_node_dialog)
+        self._graphview.linkRequested.connect(self._add_link)
         splitter.addWidget(self._graphview)
-        main_layout.addWidget(splitter)
+        
+        self._node_data_viewer = NodeDataViewer()
+        self._node_data_viewer.setModel(self._graphmodel)
+        self._node_data_viewer.setSelectionModel(self._selection)
+        splitter.addWidget(self._node_data_viewer)
 
-        splitter.setSizes([200, 200])
-        splitter.setStretchFactor(0, 2)
-        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([1000, 1000, 1000])
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 3)
+        splitter.setStretchFactor(2, 3)
+
+        delete_node_action = QAction("Delete Node", parent=self)
+        delete_node_action.setShortcut("Delete")
+        delete_node_action.triggered.connect(lambda: self._graphmodel.removeNodes(self._selection.selectedNodes()))
+        self.addAction(delete_node_action)
 
     def open_new_node_dialog(self, scene_pos: QPointF, source: object) -> None:
         session = self._session
@@ -448,24 +571,41 @@ class EngineView(QWidget):
             ):
                 selected_index = dialog.selected_index()
                 operator_name = selected_index.data(Qt.ItemDataRole.EditRole)
+                assert isinstance(operator_name, str)
                 operator_handle = OperatorHandle(operator_name)
                 new_node = self._graphmodel.addNode(operator_handle)
                 self._graphview.setNodePosition(new_node, scene_pos)
         finally:
             dialog.deleteLater()
-        
 
+    def _add_link(
+        self, source: NodeName, outlet: OutletName, target: NodeName, inlet: InletName,
+    ) -> None:
+        self._graphmodel.addLink(source, outlet, target, inlet)
+
+        
 if __name__ == "__main__":
     from qtpy.QtWidgets import QApplication, QWidget
     from qasync import QEventLoop
     import sys
     import asyncio
+    from textwrap import dedent
 
     app = QApplication(sys.argv)
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
-    session = ExecutionSession()
+    session = ExecutionSession(dedent("""\
+    def the_name():
+        return "Mása"
+
+    def the_greeting():
+        return "Hey"
+
+    def hello(name:str, greeting:str='Hello'):
+        return f"{greeting}, {name}!"
+    """))
     session.start()
+    
 
     window = EngineView(session=session)
     window.show()

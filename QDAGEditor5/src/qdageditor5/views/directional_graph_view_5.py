@@ -136,7 +136,7 @@ def _bounding_rect(rects: list[QRectF]) -> QRectF:
 
 
 class DirectionalGraphView5(QFrame):
-    requestLink = Signal(object, object, object, object) # source, outlet, target, inlet
+    linkRequested = Signal(object, object, object, object) # source, outlet, target, inlet
     nodeRequested = Signal(QPointF, object) # scene_pos, tuple[NodeName, OutletName] | None
 
     def __init__(self, parent=None):
@@ -1353,17 +1353,17 @@ class DirectionalGraphView5(QFrame):
                                     return
                                 if not model.removeLinks((current_link,)):
                                     return
-                            self.requestLink.emit(*link)
+                            self.linkRequested.emit(*link)
 
                     case ('outlet', _), ('inlet', _):
                         target, inlet = item_under_mouse[1]
                         source, outlet = self._tool._source[1]
-                        self.requestLink.emit(source, outlet, target, inlet)
+                        self.linkRequested.emit(source, outlet, target, inlet)
 
                     case ('inlet', _), ('outlet', _):
                         target, inlet = self._tool._source[1]
                         source, outlet = item_under_mouse[1]
-                        self.requestLink.emit(source, outlet, target, inlet)
+                        self.linkRequested.emit(source, outlet, target, inlet)
 
                     case ('outlet', _), None:
                         print("outlet dropped on none")
@@ -1416,7 +1416,7 @@ class DirectionalGraphView5(QFrame):
                         target, inlet = item_under_mouse[1]
                         if not self._model.removeLinks([current_link]):
                             return
-                        self.requestLink.emit(source, outlet, target, inlet)
+                        self.linkRequested.emit(source, outlet, target, inlet)
 
                     case ('tail', _), ('outlet', _):
                         print("tail dropped on outlet")
@@ -1428,7 +1428,7 @@ class DirectionalGraphView5(QFrame):
                         target, inlet = self._model.linkTarget(current_link)
                         if not self._model.removeLinks([current_link]):
                             return
-                        self.requestLink.emit(source, outlet, target, inlet)
+                        self.linkRequested.emit(source, outlet, target, inlet)
 
                     case _:
                         pass
@@ -1587,7 +1587,7 @@ if __name__ == "__main__":
 
     for i in range(2):
         view = DirectionalGraphView5()
-        view.requestLink.connect(link_nodes)
+        view.linkRequested.connect(link_nodes)
         view.nodeRequested.connect(add_node)
         view.setModel(model)
         view.setSelectionModel(selection)

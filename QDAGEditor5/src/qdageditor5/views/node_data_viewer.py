@@ -44,7 +44,7 @@ class NodeDataViewer(QWidget):
     def __init__(self, parent=None)->None:
         super().__init__(parent)
         self.setWindowTitle("Node Output Viewer")
-        self.setMinimumSize(400, 300)
+        # self.setMinimumSize(400, 300)
 
         self._model: AbstractDAGModel | None = None
         self._selection_model: GraphSelectionModel | None = None

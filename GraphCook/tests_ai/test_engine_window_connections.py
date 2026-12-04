@@ -65,7 +65,7 @@ def test_window_without_model_has_no_active_document_actions(window: editor.Eage
     ):
         assert not action.isEnabled()
     window.graph_edit.nodeRequested.emit(QPointF(), None)
-    window.graph_edit.requestLink.emit("source", "out", "target", "value")
+    window.graph_edit.linkRequested.emit("source", "out", "target", "value")
     window.document_actions.save()
     window.document_actions.save_as()
     window.close()
@@ -156,7 +156,7 @@ def test_graph_requests_follow_replaced_model(
     monkeypatch.setattr(second.graph_model, "addLinks", lambda links: calls.append("second"))
     for model in (first, second, None):
         window.setModel(model)
-        window.graph_edit.requestLink.emit("source", "out", "target", "value")
+        window.graph_edit.linkRequested.emit("source", "out", "target", "value")
     assert calls == ["first", "second"]
 
 

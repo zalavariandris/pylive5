@@ -949,7 +949,7 @@ class EagerEngineView(QWidget):
         self.graph_edit = GraphViewWithInspector()
         self.graph_edit.setFrameShape(QFrame.Shape.NoFrame)
         self.graph_edit.nodeRequested.connect(self.open_new_node_dialog)
-        self.graph_edit.requestLink.connect(self._add_link)
+        self.graph_edit.linkRequested.connect(self._add_link)
 
         self.output_viewer = NodeDataViewer()
         self.output_viewer.setDisplayColumn(1)

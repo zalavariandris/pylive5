@@ -102,7 +102,7 @@ class PyFlow5DocumentWindow(QWidget):
         self._graph_view.nodeRequested.connect(lambda scene_pos, source: 
             self.openOperatorDialog(scene_pos=scene_pos, source=source)
         )
-        self._graph_view.requestLink.connect(lambda source, outlet, target, inlet:
+        self._graph_view.linkRequested.connect(lambda source, outlet, target, inlet:
             self.document().graph_model.addLink(source, outlet, target, inlet)
         )
 
