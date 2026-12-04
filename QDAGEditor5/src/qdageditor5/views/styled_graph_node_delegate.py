@@ -142,11 +142,12 @@ class StyledGraphNodeDelegate(QObject):
 
         for column in range(1, model.nodeColumnCount(node)):
             top_right = title_rect.topRight()
+            color = model.nodeData(node, column, Qt.ItemDataRole.ForegroundRole)
             label = _Label(
                 text=model.nodeData(node, column, Qt.ItemDataRole.DisplayRole),
                 pos=top_right + QPointF(0, 16*(column-1)),
                 alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
-                pen=QPen(palette.text().color(), 0)
+                pen=QPen(color if color is not None else palette.text().color(), 0)
             )
             labels.append(label)
 

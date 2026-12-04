@@ -2,6 +2,7 @@ from queue import Queue
 import time
 from typing import Callable, Iterable, TypedDict, Any, cast
 
+from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
 from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSize
 
@@ -40,31 +41,6 @@ from concurrent.futures import Future
 from threading import Event, Thread, Lock
 from myutils.source_diff import ast_functions_diff, FunctionsDiff
 
-
-# class ExecutorWorker(Thread):
-#     def __init__(self, tasks: Queue) -> None:
-#         super().__init__()
-#         self._tasks = tasks
-        
-#     # async def execute_script(self, script: str) -> dict[OperatorHandle, OperatorSignature]:
-#     #     new_functions = _execute_script(script)
-#     #     self._function_cache = new_functions
-#     #     return {
-#     #         OperatorHandle(name): OperatorSignature.from_func(func, revision=-1)
-#     #         for name, func in new_functions.items()
-#     #     }
-
-#     # async def execute_graph(self, graph: Graph, nodes: list[NodeId]):
-#     #     snapshot: Graph[NodeId, _NodeConfig] = Graph(graph)
-#     #     return await _execute_graph(snapshot, nodes)
-
-#     def run(self) -> None:
-#         self._function_cache: dict[str, Callable] = {}
-        
-
-#     def close(self) -> None:
-#         self._tasks.put((Future(), None))
-#         self.join()
 
 def format_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
@@ -505,13 +481,29 @@ class SessionGraphModel(AbstractDAGModel):
                         status: NodeStatus | None = self._session.statuses.get(node_id)
                         match status:
                             case SucceededStatus() as success:
-                                return f"{success.duration_seconds}s"
+                                return f"✨{success.duration_seconds}s"
                             case RunningStatus() as running:
-                                return f"..."
+                                return f"🧠..."
                             case FailedStatus() as failure:
-                                return f"{failure.reason}"
+                                return f"💥{failure.reason}"
+                            case DirtyStatus():
+                                return "🕸️"
                             case None:
                                 return "<No Status>"
+
+                    case Qt.ItemDataRole.ForegroundRole:
+                        node_id = self._mapToSource(node_name)
+                        status: NodeStatus | None = self._session.statuses.get(node_id)
+                        print("ForegroundRole Node ID:", node_id, "Status:", status)
+                        match status:
+                            case SucceededStatus():
+                                return None
+                            case RunningStatus():
+                                return QColor(Qt.GlobalColor.yellow)
+                            case FailedStatus():
+                                return QColor(Qt.GlobalColor.red)
+                            case None:
+                                return None
                     
                     case Qt.ItemDataRole.EditRole:
                         node_id = self._mapToSource(node_name)
@@ -662,6 +654,7 @@ class EagerNodeDataDelegate(NodeDataViewerDelegate):
     def destroyEditor(self, editor: QWidget) -> None:
         editor.setParent(None)  # leave the layout at once, deleteLater is deferred
         editor.deleteLater()
+
 
 class EngineView(QWidget):
     def __init__(self, session: ExecutionSession, parent=None):
