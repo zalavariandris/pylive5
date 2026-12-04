@@ -3,7 +3,7 @@ import time
 from typing import Callable, Iterable, TypedDict, Any, cast
 
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
-from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSize
+from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSize
 
 from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDict, ValueChange
 from graphcook.core.graph import Graph, Link, descendants
@@ -37,7 +37,7 @@ class _NodeConfig(TypedDict):
 
 
 from concurrent.futures import Future
-from threading import Thread, Lock
+from threading import Event, Thread, Lock
 from myutils.source_diff import ast_functions_diff, FunctionsDiff
 
 
@@ -91,10 +91,60 @@ def _die_on_thread_exception(args: threading.ExceptHookArgs) -> None:
     os._exit(1)
 threading.excepthook = _die_on_thread_exception
 
+def serialize_graph(graph: Graph[NodeId, _NodeConfig]) -> dict[str, Any]:
+    serialized: dict[str, Any] = {
+        "nodes": {},
+        "links": []
+    }
+    for node_id in graph.nodes():
+        config = graph.attributes(node_id)
+        serialized["nodes"][node_id.id] = {
+            "__operator__": config["__operator__"].name,
+            "kwargs": dict(config["kwargs"])
+        }
+    for link in graph.links():
+        serialized["links"].append({
+            "source": link.source.id,
+            "target": link.target.id,
+            "inlet": link.inlet
+        })
+    return serialized
+
+
+def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
+    if not isinstance(serialized, dict):
+        raise ValueError("Graph must contain nodes and links")
+    nodes, links = serialized["nodes"], serialized["links"]
+    if not isinstance(nodes, dict) or not isinstance(links, list):
+        raise ValueError("Graph nodes must be an object and links must be a list")
+    graph = Graph[NodeId, _NodeConfig]()
+    for node_id, config in nodes.items():
+        if (
+            not isinstance(node_id, str)
+            or not isinstance(config, dict)
+            or not isinstance(config.get("__operator__"), str)
+            or not isinstance(config.get("kwargs"), dict)
+        ):
+            raise ValueError("Each node needs a string ID, operator name, and kwargs object")
+        graph.add_node(NodeId(node_id), _NodeConfig(
+            __operator__=OperatorHandle(config["__operator__"]),
+            kwargs=dict(config["kwargs"])
+        ))
+    for link in links:
+        if not isinstance(link, dict) or not all(
+            isinstance(link.get(key), str) for key in ("source", "target", "inlet")
+        ):
+            raise ValueError("Each link needs source, target, and inlet strings")
+        graph.add_link(
+            NodeId(link["source"]), NodeId(link["target"]), link["inlet"]
+        )
+    return graph
+
 from graphcook.core.cache import MemoryCache
 class ExecutionSession(Thread):
     def __init__(self, script: str="", graph:Graph[NodeId, _NodeConfig]=Graph())->None:
         super().__init__(daemon=True)
+        self._stop_event = Event()
         # config
         self.script: ObservableValue[str] = ObservableValue(script)
         self.graph: ObservableGraph[NodeId, _NodeConfig] = ObservableGraph(graph)
@@ -169,12 +219,12 @@ class ExecutionSession(Thread):
 
         print("Starting engine run loop")
 
-        while True:
-            time.sleep(delay)
+        while not self._stop_event.wait(delay): # 
             # print("Engine loop iteration...")
 
             # EXECUTE OPERATORS
-            if self._script_dirty:
+            if self._script_dirty: # TODO: consider using a threading.Event instead of repedatly checking the flag
+                
                 print("Executing script...")
                 updated_operators: set[OperatorHandle] = set()
                 removed_operators: set[OperatorHandle] = set()
@@ -268,9 +318,15 @@ class ExecutionSession(Thread):
                 # ->await update statuses
                 with self._lock:
                     self.statuses.update(new_statuses)
-            
-            time.sleep(cooldown) # -> wait for cooldown to avoid excessive re-evaluation
 
+            # -> wait for cooldown to avoid excessive re-evaluation
+            if self._stop_event.wait(cooldown): 
+                break 
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self.is_alive():
+            self.join()
 
 from qtpy.QtCore import Qt, QAbstractListModel, QModelIndex, Signal
 from qtpy.QtWidgets import QWidget, QVBoxLayout, QPlainTextEdit, QStatusBar, QSplitter, QListView
@@ -613,7 +669,9 @@ class EngineView(QWidget):
         self._session = session
         
         main_layout = QVBoxLayout(self)
-        # main_layout.setContentsMargins(0, 0, 0, 0)
+        margins = main_layout.contentsMargins()
+        margins.setTop(0)
+        main_layout.setContentsMargins(margins)
         self.setLayout(main_layout)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -625,8 +683,7 @@ class EngineView(QWidget):
 
         self._graphmodel:SessionGraphModel = SessionGraphModel(session=session)
         self._selection = GraphSelectionModel(self._graphmodel)
-        self._selection.currentNodeChanged.connect(lambda node_name, prev: 
-            self._session.current_node.set(self._graphmodel._mapToSource(node_name)))
+        self._selection.currentNodeChanged.connect(self._on_current_node_changed)
         self._graphview = GraphViewWithInspector()
 
         self._graphview.setModel(self._graphmodel)
@@ -653,6 +710,18 @@ class EngineView(QWidget):
         delete_node_action.triggered.connect(lambda: self._graphmodel.removeNodes(self._selection.selectedNodes()))
         self.addAction(delete_node_action)
 
+    def _on_current_node_changed(
+        self,
+        node_name: NodeName | None,
+        previous: NodeName | None,
+    ) -> None:
+        node_id = (
+            self._graphmodel._mapToSource(node_name)
+            if node_name is not None
+            else None
+        )
+        self._session.current_node.set(node_id)
+
     def open_new_node_dialog(self, scene_pos: QPointF, source: object) -> None:
         session = self._session
         if session is None:
@@ -678,45 +747,43 @@ class EngineView(QWidget):
     ) -> None:
         self._graphmodel.addLink(source, outlet, target, inlet)
 
-from myqtx.widgets.abstract_document_window import AbstractDocumentWindow
+from myqtx.widgets.abstract_document_window import (
+    AbstractDocumentWindow, AbstractFramelessDocumentWindow
+)
 import json
-class MainWindow(AbstractDocumentWindow[ExecutionSession]):
+class MainWindow(AbstractFramelessDocumentWindow[ExecutionSession],):
         file_filter = "GraphCook documents (*.cook.json)"
 
-        def sizeHint(self) -> QSize:
-            return QSize(1400, 950)
 
-        def deserializeDocumentModel(self, data: bytes | None) -> ExecutionSession:
-            if data is None:
-                return ExecutionSession()
-            data = json.loads(data.decode("utf-8"))
-            return ExecutionSession(...)
+        def sizeHint(self) -> QSize:
+            return QSize(2200, 720)
+
+        def deserializeDocumentModel(self, content: bytes | None) -> ExecutionSession:
+            if content is None:
+                return ExecutionSession(script="", graph=Graph())
+            data = json.loads(content.decode("utf-8"))
+            script = data['script']
+            graph = deserialize_graph(data['graph'])
+            return ExecutionSession(script=script, graph=graph)
 
         def createDocumentView(self, document: ExecutionSession) -> EngineView:
-            view = EngineView()
-            session = ExecutionSession(document, parent=view)
-            try:
-                view.setSession(session)
-            except Exception:
-                session.close()
-                view.deleteLater()
-                raise
+            view = EngineView(session=document)
+            document.start()
             return view
 
         def serializeDocumentModel(self, document: ExecutionSession) -> bytes:
+            data = {
+                "script": document.script.get(),
+                "graph": serialize_graph(document.graph)
+            }
             return json.dumps(
-                document.config().asdict(), indent=2, ensure_ascii=False
+                data, indent=2, ensure_ascii=False
             ).encode("utf-8")
 
         def destroyDocumentModel(self, document: ExecutionSession) -> None:
-            document.deleteLater()
+            document.stop()
 
         def destroyDocumentView(self, view: QWidget) -> None:
-            if isinstance(view, EngineView):
-                session = view.session()
-                view.setSession(None)
-                if session is not None:
-                    session.close()
             view.deleteLater()
 
         
@@ -730,21 +797,34 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
-    session = ExecutionSession(dedent("""\
-    def the_name():
-        return "Mása"
+    # session = ExecutionSession(dedent("""\
+    # def the_name():
+    #     return "Mása"
 
-    def the_greeting():
-        return "Hey"
+    # def the_greeting():
+    #     return "Hey"
 
-    def hello(name:str, greeting:str='Hello'):
-        return f"{greeting}, {name}!"
-    """))
-    session.start()
-    
-
-    window = EngineView(session=session)
+    # def hello(name:str, greeting:str='Hello'):
+    #     return f"{greeting}, {name}!"
+    # """))
+    # session.start()
+    # window = EngineView(session=session)
+    # window.show()
+    settings = QSettings(
+        QSettings.Format.IniFormat,
+        QSettings.Scope.UserScope,
+        "BABLab",
+        "GraphCook",
+    )
+    window = MainWindow(settings)
+    # window.restoreSession()
+    # window.resize(window.sizeHint())
     window.show()
+    screen = window.screen()
+    if screen is not None:
+        print("Scale:", screen.devicePixelRatio())
+        print("Available:", screen.availableGeometry())
+        print("Window:", window.frameGeometry())
 
     with loop:
         try:

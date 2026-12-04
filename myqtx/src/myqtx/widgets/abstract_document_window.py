@@ -88,6 +88,9 @@ class PlaceholderWidget(QWidget):
             button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.layout().addWidget(button)
 
+from qtpy.QtGui import QShowEvent
+
+from qtframelesskit import FramelessMainWindow, WindowCornerPreference, FramelessWidget, FramelessWidget
 
 class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObjectMeta):
     """File actions and session persistence for one active document.
@@ -101,10 +104,13 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
     file_filter: str = "All files (*)"
 
     def __init__(
-        self, *, settings: QSettings,
+        self, 
+        settings: QSettings,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+
+        self._restore_session_pending: bool = True
         self._settings = settings
 
         self._active_document: DocumentEntry[DocumentT] | None = None
@@ -147,6 +153,33 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
         placeholder_layout.addSpacing(48)
 
         self._content_layout.addWidget(self._placeholder)
+
+        self._update_window_title()
+        self.adjustSize() # needed for correct initial window placement
+
+    def showEvent(self, event: QShowEvent) -> None:
+        handle = self.windowHandle()
+        if handle is not None:
+            handle.setFlag(Qt.WindowType.CustomizeWindowHint, True)
+            handle.setFlag(Qt.WindowType.WindowTitleHint, False)
+        super().showEvent(event)
+
+        if not self._restore_session_pending:
+            return
+
+        self._restore_session_pending = False
+        if self._active_document is None:
+            self.restoreSession()
+
+    def _update_window_title(self) -> None:
+        return
+        app_name = self._settings.applicationName()
+        entry = self._active_document
+        if entry is None:
+            self.setWindowTitle(app_name)
+        else:
+            name = entry.path.name if entry.path is not None else "Untitled"
+            self.setWindowTitle(f"{name} - {app_name}")
 
     @abstractmethod
     def deserializeDocumentModel(self, data: bytes | None) -> DocumentT:
@@ -237,6 +270,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
         self._active_document = entry
         self._closed = False
         self._content_layout.setCurrentWidget(entry.view)
+        self._update_window_title()
         return True
 
     def newDocument(self) -> bool:
@@ -244,6 +278,8 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
             entry = self._create_entry(None)
         except Exception as error:
             QMessageBox.warning(self, "Could not create document", str(error))
+            import traceback
+            traceback.print_exc()
             return False
         return self._replace_document(entry)
 
@@ -263,6 +299,8 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
             entry = self._create_entry(contents, path, stamp)
         except Exception as error:
             QMessageBox.warning(self, "Could not open document", str(error))
+            import traceback
+            traceback.print_exc()
             return False
 
         if not self._replace_document(entry):
@@ -273,8 +311,11 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
 
     def closeDocument(self) -> bool:
         entry = self._active_document
+        self._update_window_title()
+
         if entry is None:
             return True
+        
         if not entry.view.close():
             return False
 
@@ -282,6 +323,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
         self._content_layout.setCurrentWidget(self._placeholder)
         self._content_layout.removeWidget(entry.view)
         self._destroy_entry(entry)
+
         return True
 
     def _save_entry(self, entry: DocumentEntry[DocumentT], path: Path) -> bool:
@@ -295,6 +337,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
         # A failed write must leave this entry's file identity unchanged.
         entry.path = path
         entry.file_stamp = stamp
+        self._update_window_title()
         self._remember_file(path)
         self._populate_recent_files_menu()
         return True
@@ -432,6 +475,8 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
 
             entry = self._create_entry(bytes(contents), path, stamp)
         except Exception as error:
+            import traceback
+            traceback.print_exc()
             QMessageBox.warning(self, "Could not restore session", str(error))
             return False
 
@@ -444,6 +489,8 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
         try:
             self.storeSession()
         except Exception as error:
+            import traceback
+            traceback.print_exc()
             QMessageBox.warning(self, "Could not store session", str(error))
             event.ignore()
             return
@@ -452,3 +499,79 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
             return
         self._closed = True
         event.accept()
+
+
+from qtframelesskit import TitleBar
+from qtframelesskit.core.frameless_mixin import FramelessWindowMixin
+from PySide6.QtCore import QCoreApplication, QFileInfo
+from PySide6.QtWidgets import QFileIconProvider
+from qtpy.QtWidgets import QStyle
+class AbstractFramelessDocumentWindow(
+    FramelessWindowMixin,
+    AbstractDocumentWindow[DocumentT],
+):
+    """Document window using qtframelesskit's title bar and frame handling."""
+
+    def __init__(
+        self,
+        settings: QSettings,
+        parent: QWidget | None = None,
+    ) -> None:
+        # The inherited constructor may call setWindowTitle().
+        self._titleBar: TitleBar | None = None
+        super().__init__(settings, parent)
+
+        # Initialize qtframelesskit after QWidget and document setup.
+        self._initVal()
+        self._initUi(hint=["min", "max", "close"])
+
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = QFileIconProvider().icon(
+                QFileInfo(QCoreApplication.applicationFilePath())
+            )
+
+        self.setWindowIcon(icon)
+
+        layout = self.layout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        assert isinstance(layout, QVBoxLayout)
+
+        title_bar = self.getTitleBar()
+        assert title_bar is not None
+
+        # Replace the layout's menu row with the complete title bar.
+        layout.setMenuBar(title_bar)
+        title_bar.setMenuBar(self._menubar)
+        layout.setSpacing(0)
+
+        self._update_window_title()
+        self.adjustSize()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        # Bypass AbstractDocumentWindow's native title-bar flag changes.
+        QWidget.showEvent(self, event)
+
+        if not self._restore_session_pending:
+            return
+
+        self._restore_session_pending = False
+        if self._active_document is None:
+            self.restoreSession()
+
+    def _update_window_title(self) -> None:
+        app_name = self._settings.applicationName()
+        entry = self._active_document
+
+        if entry is None:
+            self.setWindowTitle(app_name)
+        else:
+            name = entry.path.name if entry.path is not None else "Untitled"
+            self.setWindowTitle(f"{name} - {app_name}")
+
+    def closeDocument(self) -> bool:
+        closed = super().closeDocument()
+        if closed:
+            self._update_window_title()
+        return closed
+    

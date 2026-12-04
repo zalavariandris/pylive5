@@ -3,7 +3,7 @@ from qdageditor5.models.abstract_dag_model import AbstractDAGModel
 from .directional_graph_view_5 import DirectionalGraphView5
 from .node_inspector_view import NodeInspectorView
 from qtpy.QtCore import Qt
-from qtpy.QtGui import QColor
+from qtpy.QtGui import QColor, QPalette
 from qtpy.QtWidgets import QFrame, QVBoxLayout, QGraphicsDropShadowEffect
 
 
@@ -15,9 +15,19 @@ class GraphViewWithInspector(DirectionalGraphView5):
             Qt.WidgetAttribute.WA_NoMousePropagation,
             True,
         )
-        self.inspector.setFrameShape(QFrame.Shape.NoFrame)
-        self.inspector.setAutoFillBackground(True)
-        self.inspector.setFrameShadow(QFrame.Shadow.Raised)
+        # style inspector
+        self.inspector.setFrameStyle(
+            QFrame.Shape.StyledPanel | QFrame.Shadow.Plain
+        )
+        # self.inspector.setAutoFillBackground(False)
+
+        palette = self.inspector.palette()
+        palette.setBrush(
+            QPalette.ColorRole.Base,
+            palette.brush(QPalette.ColorRole.Window),
+        )
+        self.inspector.setPalette(palette)
+
         inspector_layout = QVBoxLayout(self)
         inspector_layout.setContentsMargins(16, 16, 16, 16)
         inspector_layout.addWidget(

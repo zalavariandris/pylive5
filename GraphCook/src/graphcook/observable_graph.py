@@ -28,10 +28,10 @@ class ObservableGraph(Graph[NodeKeyT, AttributesT]):
     """Observable graph with separate pre- and post-mutation subscriptions.
     """
     def __init__(self, graph:GraphProtocol[NodeKeyT, AttributesT]|None = None) -> None:
-        super().__init__(graph)
         self._listeners_pre: list[Callable[[GraphChange[NodeKeyT, AttributesT]], None]] = []
-        self._listeners_post: list[Callable[[GraphChange[NodeKeyT, AttributesT]], None]] = []
-
+        self._listeners_post: list[Callable[[GraphChange[NodeKeyT, AttributesT]], None]] = [] 
+        super().__init__(graph)
+        
     def _listeners_for(
         self, phase: ChangePhase
     ) -> list[Callable[[GraphChange[NodeKeyT, AttributesT]], None]]:
