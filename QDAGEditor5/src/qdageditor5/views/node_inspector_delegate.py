@@ -78,7 +78,7 @@ class NodeInspectorDelegate(QObject):
                 details = "No value is assigned, and no input type could be determined."
             else:
                 type_name = getattr(datatype, "__name__", str(datatype))
-                reason = f"No editor for {type_name}"
+                reason = f"No editor for: {type_name!r}"
                 details = f"The input type is {type_name}, but no editor is available for it."
             label = QLabel(reason)
             label.setToolTip(details)

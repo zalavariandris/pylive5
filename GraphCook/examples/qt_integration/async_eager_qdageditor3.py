@@ -795,7 +795,7 @@ class ConfigGraphModel(AbstractDAGModel):
             return False
 
         node_id = self._mapToSource(node)
-        config = self._config_graph.node(node_id)
+        config = self._config_graph.attributes(node_id)
         inputs = dict(config["kwargs"])
         previous_inlets = tuple(self.inlets(node))
 

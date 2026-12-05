@@ -11,7 +11,7 @@ from qasync import QEventLoop
 from qtpy.QtCore import QSettings, Qt
 from qtpy.QtWidgets import QApplication
 
-from GraphCook.examples.qt_integration import async_eager_qdageditor4 as v4
+from GraphCook.examples.qt_integration import async_eager_qdageditor3 as v4
 
 
 @pytest.fixture

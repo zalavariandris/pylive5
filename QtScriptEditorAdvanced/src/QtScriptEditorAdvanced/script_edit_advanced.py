@@ -28,7 +28,7 @@ from importlib.resources import files, as_file
 from importlib.resources.abc import Traversable
 from importlib.resources import files, as_file
 from qtpy.QtGui import QFontDatabase
-
+from qtpy.QtGui import QResizeEvent
 
 class ScriptEditAdvanced(QPlainTextEdit):
     def __init__(self, 
@@ -174,6 +174,10 @@ class ScriptEditAdvanced(QPlainTextEdit):
             menu.addMenu(indentation_menu)
             menu.exec(e.globalPos());
             del menu # i am not sure if we need this here in python
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.lineNumberArea.updateLineNumberAreaWidth(self.blockCount())
 
     ### TEXT EDITING ###
     def indentUsingSpaces(self):

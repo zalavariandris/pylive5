@@ -6,7 +6,8 @@ from qtpy.QtWidgets import (
     QFrame, 
     QGraphicsColorizeEffect,
     QLabel,
-    QMenu, 
+    QMenu,
+    QStackedWidget, 
     QVBoxLayout, 
     QWidget
 )
@@ -45,8 +46,15 @@ class NodeInspectorView(QFrame):
         self._editor_connections: list[tuple[SignalInstance, Callable]] = []
         self._delegate = NodeInspectorDelegate(self)
         self._delegate.EMPTY = self.EMPTY
-        self._editors: dict[InletName, QWidget] = {}
+
+        # Labels and editors for each inlet
         self._labels: bidict[InletName, QWidget] = bidict()
+        self._editors: dict[InletName, QWidget] = {}
+        
+        # Stacked widgets for each inlet to switch between editor and connection label
+        self._inlet_stacks: dict[InletName, QStackedWidget] = {}
+        self._connection_labels: dict[InletName, QLabel] = {}
+        
 
         # Layout
         main_layout = QVBoxLayout(self)
@@ -184,51 +192,102 @@ class NodeInspectorView(QFrame):
         self._editor_connections.clear()
         self._editors.clear()
         self._labels.clear()
+        self._inlet_stacks.clear()
+        self._connection_labels.clear()
         while self._inlets_form.rowCount():
             self._inlets_form.removeRow(0)
 
     def _build_inlets_form(self) -> None:
-        node = self._current_node
         assert self._model is not None
+        node = self._current_node
         assert node is not None
 
-        for inlet_name in self._model.inlets(node):
-            # create label
-            label = QLabel(str(inlet_name))
-            label.setTextFormat(Qt.TextFormat.PlainText)
-            self._labels[inlet_name] = label
-            label.installEventFilter(self)
+        for inlet in self._model.inlets(node):
+            self._build_inlet_row(node, inlet)
 
-            # create editor
-            editor = self._delegate.createEditor(self._model, node, inlet_name)
-            effect = QGraphicsColorizeEffect(editor)
-            effect.setColor(Qt.GlobalColor.gray)
-            effect.setStrength(0.5)
-            effect.setEnabled(False)
-            # editor.setGraphicsEffect(effect)
-            self._editors[inlet_name] = editor
-            self._inlets_form.addRow(label, editor)
+    def _build_inlet_row(self, node: NodeName, inlet: InletName) -> None:
+        assert self._model is not None
 
-            # Initialize before connecting signals.
-            self._update_inlet_presentation(node, inlet_name)
-            self._delegate.setEditorData(self._model, node, inlet_name, self._editors[inlet_name])
+        label = QLabel(str(inlet))
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.installEventFilter(self)
+        self._labels[inlet] = label
 
-            # bind user property if available
-            user_property = editor.metaObject().userProperty()
-            if user_property.isValid() and user_property.hasNotifySignal():
-                signal_name = bytes(user_property.notifySignal().name()).decode()
-                signal = getattr(editor, signal_name)
+        editor = self._delegate.createEditor(self._model, node, inlet)
+        self._editors[inlet] = editor
 
-                def handle_change(
-                    *args: Any,
-                    node: NodeName = node,
-                    inlet: InletName = inlet_name,
-                    widget: QWidget = editor,
-                ) -> None:
-                    self._delegate.setModelData(self._model, node, inlet, widget)
+        connection_label = QLabel()
+        connection_label.setTextFormat(Qt.TextFormat.RichText)
+        # connection_label.setWordWrap(True)
+        self._connection_labels[inlet] = connection_label
 
-                signal.connect(handle_change)
-                self._editor_connections.append((signal, handle_change))
+        stack = QStackedWidget()
+        stack.addWidget(editor)
+        stack.addWidget(connection_label)
+        self._inlet_stacks[inlet] = stack
+        self._inlets_form.addRow(label, stack)
+
+        # Populate before connecting signals to avoid writing back during setup.
+        self._delegate.setEditorData(self._model, node, inlet, editor)
+        self._update_inlet_presentation(node, inlet)
+
+        user_property = editor.metaObject().userProperty()
+        if user_property.isValid() and user_property.hasNotifySignal():
+            signal_name = bytes(user_property.notifySignal().name()).decode()
+            signal = getattr(editor, signal_name)
+
+            def handle_change(*_args: Any) -> None:
+                assert self._model is not None
+                self._delegate.setModelData(self._model, node, inlet, editor)
+
+            signal.connect(handle_change)
+            self._editor_connections.append((signal, handle_change))
+
+    def _update_inlet_presentation(
+        self, node: NodeName, inlet: InletName,
+    ) -> None:
+        assert self._model is not None
+
+        editor = self._editors.get(inlet)
+        if editor is None:
+            return
+
+        links = list(self._model.inLinks(node, inlet))
+        is_connected = bool(links)
+        is_empty = (
+            self._model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
+            is self.EMPTY
+        )
+
+        stack = self._inlet_stacks[inlet]
+        connection_label = self._connection_labels[inlet]
+
+        editor.setEnabled(not is_connected)
+
+        effect = editor.graphicsEffect()
+        if effect is not None:
+            effect.setEnabled(is_connected or is_empty)
+
+        if links:
+            sources = ", ".join(
+                f"{source}.{outlet}"
+                for source, outlet, _, _ in links
+            )
+            connection_label.setText(f"🔗 <i>{sources}</i>")
+            # connection_label.setTextFormat(Qt.TextFormat.RichText)
+            tooltip = (
+                f"Value supplied by {sources}.\n"
+                "Right-click the inlet name and choose Disconnect "
+                "to edit manually."
+            )
+            connection_label.setToolTip(tooltip)
+            self._labels[inlet].setToolTip(tooltip)
+            stack.setCurrentWidget(connection_label)
+        else:
+            connection_label.clear()
+            connection_label.setToolTip("")
+            self._labels[inlet].setToolTip("")
+            stack.setCurrentWidget(editor)
 
     def eventFilter(self, a0: QObject|None, a1: QEvent|None) -> bool:
         if self._model is None:
@@ -306,14 +365,4 @@ class NodeInspectorView(QFrame):
             for inlet in self._editors:
                 self._update_inlet_presentation(self._current_node, inlet)
 
-    def _update_inlet_presentation(self, node: NodeName, inlet: InletName) -> None:
-        assert self._model is not None
-        is_empty = self._model.inletData(node, inlet, Qt.ItemDataRole.EditRole) is self.EMPTY
-        is_connected = bool(list(self._model.inLinks(node, inlet)))
 
-        editor = self._editors.get(inlet)
-        if editor is not None:
-            editor.setEnabled(not is_connected)
-            effect = editor.graphicsEffect()
-            if effect is not None:
-                effect.setEnabled(is_connected or is_empty)

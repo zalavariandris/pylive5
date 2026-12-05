@@ -8,7 +8,7 @@ from threading import get_ident
 
 import pytest
 
-from GraphCook.examples.qt_integration import async_eager_qdageditor4 as v4
+from GraphCook.examples.qt_integration import async_eager_qdageditor3 as v4
 
 
 def session(hybrid: bool = False) -> tuple[v4.GraphSession, v4.ScriptExecutor, v4.ResultStore]:

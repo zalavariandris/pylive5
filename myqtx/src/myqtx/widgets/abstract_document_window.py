@@ -131,11 +131,6 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
         
 
         # add home screen
-
-        buttons_layout = QVBoxLayout(self)
-        buttons_layout.setContentsMargins(0, 0, 0, 0)
-        buttons_layout.setMenuBar(self._menubar)
-
         self._placeholder = QWidget(self)
         placeholder_layout = QVBoxLayout()
         self._placeholder.setLayout(placeholder_layout)
@@ -158,10 +153,6 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
         self.adjustSize() # needed for correct initial window placement
 
     def showEvent(self, event: QShowEvent) -> None:
-        handle = self.windowHandle()
-        if handle is not None:
-            handle.setFlag(Qt.WindowType.CustomizeWindowHint, True)
-            handle.setFlag(Qt.WindowType.WindowTitleHint, False)
         super().showEvent(event)
 
         if not self._restore_session_pending:
@@ -172,14 +163,13 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
             self.restoreSession()
 
     def _update_window_title(self) -> None:
-        return
         app_name = self._settings.applicationName()
         entry = self._active_document
         if entry is None:
             self.setWindowTitle(app_name)
         else:
-            name = entry.path.name if entry.path is not None else "Untitled"
-            self.setWindowTitle(f"{name} - {app_name}")
+            file_name = entry.path.name if entry.path is not None else "Untitled"
+            self.setWindowTitle(f"{app_name} • {file_name}")
 
     @abstractmethod
     def deserializeDocumentModel(self, data: bytes | None) -> DocumentT:
