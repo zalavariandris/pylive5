@@ -81,12 +81,17 @@ class ExecutionSession(HasTraits):
             ]
         )
 
+<<<<<<< HEAD
         self.observe(
             self._update_operator_index_on_operator_catalog_mutations,
             "catalog:items",
         )
 
         # self._init_operator_index()
+=======
+        self._init_dependency_graph()
+        # self._init_operator_index()  
+>>>>>>> de053d4de92e91a1927bdf5c5f86ff61cd1adbbb
 
     # @observe("dag:nodes:items:inputs.items", post_init=True)
     def _on_inputs_change(
