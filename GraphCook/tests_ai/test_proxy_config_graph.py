@@ -9,7 +9,7 @@ from qtpy.QtWidgets import QApplication
 from GraphCook.examples.qt_integration import async_eager_qdageditor2 as editor
 from graphcook.core.execution_status import DirtyStatus, SucceededStatus
 from graphcook.core.graph import Graph, Link
-from graphcook.eager_observable_engine import (
+from graphcook.engine.eager_observable_engine import (
     InletSignature, NodeId, OperatorHandle, OperatorSignature,
 )
 from qdageditor5.core.inspector_roles import InspectorRoles

@@ -3,9 +3,9 @@
 import pytest
 
 from graphcook.core.changes import Change, ObservableValue, ValueChange, apply_change
-from graphcook.eager_observable_engine import EagerEngine, EagerEngineChange
-from graphcook.graph_index import GraphAttributeIndex
-from graphcook.observable_graph import GraphChange, ObservableGraph
+from graphcook.engine.eager_observable_engine import EagerEngine, EagerEngineChange
+from graphcook.core.graph_index import GraphAttributeIndex
+from graphcook.core.observable_graph import GraphChange, ObservableGraph
 
 
 def test_nested_value_set_and_mapping_updates_leave_input_unchanged() -> None:

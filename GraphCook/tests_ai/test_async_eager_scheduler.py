@@ -14,7 +14,7 @@ from qtpy.QtWidgets import QApplication
 from GraphCook.examples.qt_integration import async_eager_qdageditor2 as editor
 from graphcook.core.execution_status import DirtyStatus, SucceededStatus
 from graphcook.core.graph import Graph
-from graphcook.eager_observable_engine import NodeId, NodeStatus, OperatorHandle
+from graphcook.engine.eager_observable_engine import NodeId, NodeStatus, OperatorHandle
 from qdageditor5.models.abstract_dag_model import NodeName
 
 

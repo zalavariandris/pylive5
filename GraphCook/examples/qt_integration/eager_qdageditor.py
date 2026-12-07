@@ -2,7 +2,7 @@
 from textwrap import dedent
 from typing import Iterable, Any
 
-from graphcook.eager_observable_engine import (
+from graphcook.engine.eager_observable_engine import (
     InletSignature,
     OperatorHandle, 
     OperatorSignature, 

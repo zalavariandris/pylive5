@@ -2,10 +2,10 @@
 from collections.abc import Callable, Hashable, Mapping
 from enum import Enum
 from typing import TypedDict
-from .core.graph import Graph, NodeKeyT, AttributesT, Link, GraphProtocol
+from .graph import Graph, NodeKeyT, AttributesT, Link, GraphProtocol
 
 
-from .core.changes import (
+from .changes import (
     SetChanges,
     ValueChange,
     MappingChanges,

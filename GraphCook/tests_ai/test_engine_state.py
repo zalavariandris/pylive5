@@ -8,8 +8,8 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "examples" / "qt_integration"
 from async_eager_qdageditor3 import EngineState, _NodeConfig  # noqa: E402
 from graphcook.core.execution_status import RunningStatus, SucceededStatus  # noqa: E402
 from graphcook.core.graph import Graph  # noqa: E402
-from graphcook.eager_observable_engine import NodeId, OperatorHandle  # noqa: E402
-from graphcook.observable_graph import ObservableGraph  # noqa: E402
+from graphcook.engine.eager_observable_engine import NodeId, OperatorHandle  # noqa: E402
+from graphcook.core.observable_graph import ObservableGraph  # noqa: E402
 
 
 def config(operator: str, **kwargs: object) -> _NodeConfig:

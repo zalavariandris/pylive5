@@ -57,6 +57,7 @@ class DocumentEntry(Generic[DocumentT]):
     view: QWidget
     path: Path | None = None
     file_stamp: FileStamp | None = None
+    modified: bool = False
 
 from abc import abstractmethod
 
@@ -88,6 +89,7 @@ class PlaceholderWidget(QWidget):
             button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.layout().addWidget(button)
 
+from qtpy.QtCore import Signal, Slot
 from qtpy.QtGui import QShowEvent
 
 from qtframelesskit import FramelessMainWindow, WindowCornerPreference, FramelessWidget, FramelessWidget
@@ -102,6 +104,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
     """
 
     file_filter: str = "All files (*)"
+    documentChanged = Signal(object)
 
     def __init__(
         self, 
@@ -114,6 +117,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
         self._settings = settings
 
         self._active_document: DocumentEntry[DocumentT] | None = None
+        self.documentChanged.connect(self._mark_document_modified)
 
         self._closed = False
         self._recent_files: list[str] = settings.value("recentFiles", [], type=list)[:5]
@@ -169,7 +173,18 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
             self.setWindowTitle(app_name)
         else:
             file_name = entry.path.name if entry.path is not None else "Untitled"
-            self.setWindowTitle(f"{app_name} • {file_name}")
+            marker = "*" if entry.modified else ""
+            self.setWindowTitle(f"{app_name} • {file_name}{marker}")
+
+    @Slot(object)
+    def _mark_document_modified(self, document: DocumentT) -> None:
+        entry = self._active_document
+        if entry is None or entry.model is not document:
+            return
+
+        if not entry.modified:
+            entry.modified = True
+            self._update_window_title()
 
     @abstractmethod
     def deserializeDocumentModel(self, data: bytes | None) -> DocumentT:
@@ -301,7 +316,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
 
     def closeDocument(self) -> bool:
         entry = self._active_document
-        self._update_window_title()
+        
 
         if entry is None:
             return True
@@ -310,6 +325,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
             return False
 
         self._active_document = None
+        self._update_window_title()
         self._content_layout.setCurrentWidget(self._placeholder)
         self._content_layout.removeWidget(entry.view)
         self._destroy_entry(entry)
@@ -327,6 +343,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
         # A failed write must leave this entry's file identity unchanged.
         entry.path = path
         entry.file_stamp = stamp
+        entry.modified = False
         self._update_window_title()
         self._remember_file(path)
         self._populate_recent_files_menu()
@@ -430,6 +447,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
             self._settings.setValue(
                 "session/path", str(entry.path) if entry.path is not None else ""
             )
+            self._settings.setValue("session/modified", entry.modified)
             if entry.path is not None and entry.file_stamp is not None:
                 self._settings.setValue(
                     "session/mtime_ns", str(entry.file_stamp.st_mtime_ns)
@@ -464,6 +482,9 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
                     raise ValueError("Invalid session file size.")
 
             entry = self._create_entry(bytes(contents), path, stamp)
+            entry.modified = self._settings.value(
+                "session/modified", False, type=bool
+            )
         except Exception as error:
             import traceback
             traceback.print_exc()
@@ -537,31 +558,3 @@ class AbstractFramelessDocumentWindow(
 
         self._update_window_title()
         self.adjustSize()
-
-    def showEvent(self, event: QShowEvent) -> None:
-        # Bypass AbstractDocumentWindow's native title-bar flag changes.
-        QWidget.showEvent(self, event)
-
-        if not self._restore_session_pending:
-            return
-
-        self._restore_session_pending = False
-        if self._active_document is None:
-            self.restoreSession()
-
-    def _update_window_title(self) -> None:
-        app_name = self._settings.applicationName()
-        entry = self._active_document
-
-        if entry is None:
-            self.setWindowTitle(app_name)
-        else:
-            name = entry.path.name if entry.path is not None else "Untitled"
-            self.setWindowTitle(f"{name} - {app_name}")
-
-    def closeDocument(self) -> bool:
-        closed = super().closeDocument()
-        if closed:
-            self._update_window_title()
-        return closed
-    

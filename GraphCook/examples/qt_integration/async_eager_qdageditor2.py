@@ -60,7 +60,7 @@ from myqtx.widgets.console import PythonConsole
 from QtScriptEditorAdvanced import ScriptEditAdvanced
 
 from graphcook.core.changes import ObservableValue
-from graphcook.observable_graph import GraphChange, ObservableGraph
+from graphcook.core.observable_graph import GraphChange, ObservableGraph
 from graphcook.core.graph import descendants
 from graphcook.core.cache import MemoryCache
 from graphcook.core.graph import Graph, Link
@@ -71,7 +71,7 @@ from graphcook.core.execution_status import (
     SucceededStatus, 
     FailedStatus
 )
-from graphcook.eager_observable_engine import (
+from graphcook.engine.eager_observable_engine import (
     OperatorHandle,
     NodeId,
     OPERATOR_ATTRIBUTE,
@@ -82,7 +82,7 @@ from graphcook.eager_observable_engine import (
     NodeExecutionError,
     ExecutionResult
 )
-from graphcook.eager_observable_engine import OperatorSignature
+from graphcook.engine.eager_observable_engine import OperatorSignature
 
 
 from myutils.source_diff import ast_functions_diff, FunctionsDiff

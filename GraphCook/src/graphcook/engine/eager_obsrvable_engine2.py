@@ -2,17 +2,19 @@ from queue import Queue
 import time
 from typing import Callable, Iterable, Self, TypedDict, Any, cast
 from threading import Event, Thread, Lock
+import inspect
+from dataclasses import dataclass
 
-from graphcook.core.graph import Graph, Link, descendants
-from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDict, ValueChange
-from graphcook.observable_graph import ObservableGraph, GraphChange
-from graphcook.core.execution_status import (
+from ..core.graph import Graph, Link, descendants, topological_sort
+from ..core.changes import (
+    MappingChanges, ObservableValue, ObservableDict, ValueChange
+)
+from ..core.observable_graph import ObservableGraph, GraphChange
+from ..core.execution_status import (
     SucceededStatus, FailedStatus, DirtyStatus, RunningStatus
 )
-from graphcook.core.cache import MemoryCache
-
-
-from .core.execution_status import (
+from ..core.cache import MemoryCache
+from ..core.execution_status import (
     ExecutionStatus, 
     SucceededStatus,
     DirtyStatus, 
@@ -20,15 +22,14 @@ from .core.execution_status import (
     SucceededStatus, 
     FailedStatus
 )
+from ..core.graph_index import GraphAttributeIndex
 
-from .core.graph import topological_sort
 
 ########
 # DATA #
 ########
 
-import inspect
-from dataclasses import dataclass
+
 EMPTY = inspect.Parameter.empty
 OPERATOR_ATTRIBUTE = "__operator__"
 
@@ -40,11 +41,11 @@ class OperatorHandle:
 class NodeId:
     id: str
 
-type NodeStatus = ExecutionStatus[Any]
-
 class _NodeConfig(TypedDict):
     __operator__: OperatorHandle
     kwargs: dict[str, Any]
+
+type NodeStatus = ExecutionStatus[Any]
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,7 @@ class NodeExecutionError(Exception):
     def __init__(self, node: NodeId, reason: Exception) -> None:
         self.node = node
         self.reason = reason
+        
         super().__init__(f"Node {node}: {reason}")
 
 
@@ -166,8 +168,6 @@ def _execute_graph(
     return {node: memo[node] for node in memo}
 
 
-
-
 def serialize_graph(graph: Graph[NodeId, _NodeConfig]) -> dict[str, Any]:
     serialized: dict[str, Any] = {
         "nodes": {},
@@ -217,10 +217,16 @@ def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
         )
     return graph
 
+from ..core.graph import GraphProtocol
 
-class ExecutionSession(Thread):
-    def __init__(self, script: str="", graph:Graph[NodeId, _NodeConfig]|None=None)->None:
+
+class EagerExecutionSession(Thread):
+    def __init__(self, 
+        script: str="", 
+        graph:Graph[NodeId, _NodeConfig]|None=None
+    )->None:
         super().__init__(daemon=True)
+
         self._stop_event = Event()
         # config
         self.script: ObservableValue[str] = ObservableValue(script)
@@ -229,51 +235,26 @@ class ExecutionSession(Thread):
 
         self._lock = Lock()
 
-        # invalidator
-        self._script_dirty: bool = True
-        self._operators_dirty: set[str] = set()
-        def mark_script_dirty_and_schedule_execution(change: ValueChange) -> None:
-            # mark operators affected by script changes as dirty
-            new_script = change.get('new', '')
-            old_script = change.get('old', '')
-            # diff:FunctionsDiff = ast_functions_diff(old_script, new_script)
-            # self._operators_dirty = set(diff.added) | set(diff.changed) | set(diff.removed)
-            self.script_status.set(DirtyStatus())
-            self._operators_dirty = set(self.operator_catalog.keys()) 
-            print(f"Operators marked dirty: {self._operators_dirty}")
-            self._script_dirty = True
-
-            # schedule execution for dirty script
-            # self._schedule_execution()
-            
-        self.script.listen(mark_script_dirty_and_schedule_execution)
-
-        def mark_downstream_node_changes_dirty_and_schedule_execution(change: GraphChange):
-            # mark downstream nodes dirty
-            changed_nodes = set()
-            if node_changes:=change.get('nodes'):
-                changed_nodes |= set(node_changes.get('added', {}).keys())
-                changed_nodes |= set(node_changes.get('updated', {}).keys())
-
-            print("changed links: ", change.get('links', {}))
-            if link_changes:=change.get('links'):
-                changed_nodes |= set([link.target for link in link_changes.get('added', {})])
-                changed_nodes |= set([link.target for link in link_changes.get('removed', {})])
-                
-            self._invalidate_nodes(*changed_nodes)
-
-            # schedule execution for dirty nodes
-            # self._schedule_execution()
-
-        self.graph.listen(lambda change: mark_downstream_node_changes_dirty_and_schedule_execution(change))
-
         # self.current_node.listen(lambda change: -> if current_node is _dirty, trigger execution)
         # execution state
         self.script_status: ObservableValue[NodeStatus] = ObservableValue(DirtyStatus())
         self.operator_catalog: ObservableDict[OperatorHandle, OperatorSignature] = ObservableDict()
         self.statuses: ObservableDict[NodeId, NodeStatus] = ObservableDict()
-        self.node_cache = MemoryCache()
+        self.node_cache = MemoryCache[NodeId]()
 
+        # execution control
+        # invalidator
+        self._script_dirty: bool = True
+        self._operators_dirty: set[str] = set()
+        self._unsubscribe_script: Callable | None = None
+        self._unsubscribe_graph: Callable | None = None
+
+        # inverse mapping for operator handles to nodes
+        self._operator_index = GraphAttributeIndex[NodeId, OperatorHandle](
+            self.graph,
+            OPERATOR_ATTRIBUTE
+        )
+        
     def _invalidate_nodes(self, *nodes: NodeId):
         # invalidate nodes and their descendants.
         # set status to diry, and clear the nodecache
@@ -297,11 +278,8 @@ class ExecutionSession(Thread):
         print("Starting engine run loop")
 
         while not self._stop_event.wait(delay): # 
-            # print("Engine loop iteration...")
-
             # EXECUTE OPERATORS
             if self._script_dirty: # TODO: consider using a threading.Event instead of repedatly checking the flag
-                
                 print("Executing script...")
                 updated_operators: set[OperatorHandle] = set()
                 removed_operators: set[OperatorHandle] = set()
@@ -364,7 +342,6 @@ class ExecutionSession(Thread):
                     # for node_id in nodes_with_changed_operators:
                     #     self.node_cache.remove(node_id)
                     
-
             # EXECUTE GRAPH
             current_node = self.current_node.get()
 
@@ -400,7 +377,55 @@ class ExecutionSession(Thread):
             if self._stop_event.wait(cooldown): 
                 break 
 
+    def start(self) -> None:
+        """Start the auto-evaluation engine."""
+
+        # Define a callback to mark the script as dirty and schedule execution when it changes
+        def mark_script_dirty_and_schedule_execution(change: ValueChange) -> None:
+            # mark operators affected by script changes as dirty
+            new_script = change.get('new', '')
+            old_script = change.get('old', '')
+            # diff:FunctionsDiff = ast_functions_diff(old_script, new_script)
+            # self._operators_dirty = set(diff.added) | set(diff.changed) | set(diff.removed)
+            self.script_status.set(DirtyStatus())
+            self._operators_dirty = set(self.operator_catalog.keys()) 
+            print(f"Operators marked dirty: {self._operators_dirty}")
+            self._script_dirty = True
+
+            # schedule execution for dirty script
+            
+        self._unsubscibe_script = self.script.listen(mark_script_dirty_and_schedule_execution)
+
+        def mark_downstream_node_changes_dirty_and_schedule_execution(change: GraphChange):
+            # mark downstream nodes dirty
+            changed_nodes = set()
+            if node_changes:=change.get('nodes'):
+                changed_nodes |= set(node_changes.get('added', {}).keys())
+                changed_nodes |= set(node_changes.get('updated', {}).keys())
+
+            print("changed links: ", change.get('links', {}))
+            if link_changes:=change.get('links'):
+                changed_nodes |= set([link.target for link in link_changes.get('added', {})])
+                changed_nodes |= set([link.target for link in link_changes.get('removed', {})])
+                
+            self._invalidate_nodes(*changed_nodes)
+
+            # schedule execution for dirty nodes
+
+        self._unsubscribe_graph = self.graph.listen(lambda change: mark_downstream_node_changes_dirty_and_schedule_execution(change))
+        # Start the execution thread for the graph engine
+        super().start()
+
     def stop(self) -> None:
+        # unsubscribe auto evaluation
+        if self._unsubscribe_script:
+            self._unsubscribe_script()
+            self._unsubscribe_script = None
+        if self._unsubscribe_graph:
+            self._unsubscribe_graph()
+            self._unsubscribe_graph = None
+
+        # stop the execution thread for the graph engine
         self._stop_event.set()
         if self.is_alive():
             self.join()
@@ -416,4 +441,5 @@ class ExecutionSession(Thread):
         assert 'script' in data and 'graph' in data
         script = data['script']
         graph = deserialize_graph(data['graph'])
-        return ExecutionSession(script=script, graph=graph)
+        return cls(script=script, graph=graph)
+

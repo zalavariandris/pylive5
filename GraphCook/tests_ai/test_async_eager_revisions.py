@@ -17,8 +17,8 @@ from GraphCook.examples.qt_integration.async_eager_qdageditor import (
 )
 from graphcook.core.execution_status import DirtyStatus, SucceededStatus
 from graphcook.core.graph import Graph
-from graphcook.eager_observable_engine import NodeExecutionError, NodeId, OperatorHandle, OperatorSignature
-from graphcook.observable_graph import ObservableGraph
+from graphcook.engine.eager_observable_engine import NodeExecutionError, NodeId, OperatorHandle, OperatorSignature
+from graphcook.core.observable_graph import ObservableGraph
 
 
 @pytest.fixture

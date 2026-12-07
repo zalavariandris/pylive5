@@ -38,7 +38,7 @@ from myqtx.widgets.displaywidget import DisplayWidget
 from myqtx.selection_dialog_view import SelectionDialog
 from QtScriptEditorAdvanced import ScriptEditAdvanced
 
-from graphcook.observable_graph import GraphChange, ObservableGraph
+from graphcook.core.observable_graph import GraphChange, ObservableGraph
 from graphcook.core.cache import MemoryCache
 from graphcook.core.graph import Graph, Link
 from graphcook.core.execution_status import (
@@ -48,7 +48,7 @@ from graphcook.core.execution_status import (
     SucceededStatus, 
     FailedStatus
 )
-from graphcook.eager_observable_engine import (
+from graphcook.engine.eager_observable_engine import (
     OperatorHandle,
     NodeId,
     OPERATOR_ATTRIBUTE,
@@ -59,7 +59,7 @@ from graphcook.eager_observable_engine import (
     NodeExecutionError,
     ExecutionResult
 )
-from graphcook.eager_observable_engine import OperatorSignature
+from graphcook.engine.eager_observable_engine import OperatorSignature
 from myutils.source_diff import ast_functions_diff, FunctionsDiff
 
 worker_logger = logging.getLogger("graphcook.worker")

@@ -8,7 +8,7 @@ import pytest
 
 from graphcook.core.changes import apply_change
 from graphcook.core.graph import Graph, GraphProtocol, Link, topological_sort
-from graphcook.observable_graph import GraphChange, ObservableGraph
+from graphcook.core.observable_graph import GraphChange, ObservableGraph
 
 
 @pytest.mark.parametrize("graph_type", [Graph, ObservableGraph])

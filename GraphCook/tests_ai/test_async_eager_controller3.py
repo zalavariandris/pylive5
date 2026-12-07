@@ -12,7 +12,7 @@ from qasync import QEventLoop
 from GraphCook.examples.qt_integration import async_eager_qdageditor3 as editor
 from graphcook.core.execution_status import DirtyStatus, FailedStatus, SucceededStatus
 from graphcook.core.graph import Graph
-from graphcook.eager_observable_engine import NodeId, NodeStatus, OperatorHandle
+from graphcook.engine.eager_observable_engine import NodeId, NodeStatus, OperatorHandle
 
 
 SCRIPT = '''

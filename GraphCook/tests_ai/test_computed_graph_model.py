@@ -6,7 +6,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[1] / "examples" / "qt_integration"))
 
 from async_eager_qdageditor3 import ComputedGraphModel, ConfigGraphModel  # noqa: E402
-from graphcook.eager_observable_engine import OperatorHandle, OperatorSignature  # noqa: E402
+from graphcook.engine.eager_observable_engine import OperatorHandle, OperatorSignature  # noqa: E402
 
 
 def source() -> int:

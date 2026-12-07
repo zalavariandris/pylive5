@@ -2,7 +2,7 @@
 
 import pytest
 
-from graphcook.eager_observable_engine import (
+from graphcook.engine.eager_observable_engine import (
     DirtyStatus,
     EagerEngine,
     EagerEngineChange,

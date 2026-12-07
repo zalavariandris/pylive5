@@ -11,8 +11,8 @@ from typing import Any, Generic, Literal, Protocol, Self
 from .core.base_engine import (BaseEngine, EngineChange, OPERATOR_ATTRIBUTE,
                          OperatorHandle, OperatorProvider, ProviderSnapshot, UNSET,
                          UnresolvedOperatorError)
-from .core.cache import CacheProtocol, MemoryCache
-from .core.graph import Graph, NodeKeyT, ObservableGraph
+from ..core.cache import CacheProtocol, MemoryCache
+from ..core.graph import Graph, NodeKeyT, ObservableGraph
 
 
 class Context(Protocol):

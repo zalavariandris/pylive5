@@ -7,7 +7,7 @@ import pytest
 
 from graphcook.core.changes import apply_change
 from graphcook.core.graph import Link
-from graphcook.observable_graph import ChangePhase, GraphChange, ObservableGraph
+from graphcook.core.observable_graph import ChangePhase, GraphChange, ObservableGraph
 
 
 type AttributeGraph = ObservableGraph[str, dict[str, object]]

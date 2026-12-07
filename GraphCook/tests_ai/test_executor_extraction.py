@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from graphcook.core.changes import ObservableValue
-from graphcook.eager_observable_engine import (
+from graphcook.engine.eager_observable_engine import (
     DirtyStatus,
     EagerEngine,
     EagerEngineChange,
@@ -15,7 +15,7 @@ from graphcook.eager_observable_engine import (
     SucceededStatus,
     _EngineExecutor,
 )
-from graphcook.observable_graph import ObservableGraph
+from graphcook.core.observable_graph import ObservableGraph
 
 
 @contextmanager

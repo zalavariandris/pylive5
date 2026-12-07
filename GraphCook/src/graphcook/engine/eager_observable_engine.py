@@ -10,22 +10,22 @@ from dataclasses import dataclass
 
 
 
-from .core.changes import MappingChanges, ValueChange, SetChanges
-from .core.changes import ObservableValue
+from ..core.changes import MappingChanges, ValueChange, SetChanges
+from ..core.changes import ObservableValue
 
 
-from .core.cache import MemoryCache
-from .core.graph import Graph, Link
+from ..core.cache import MemoryCache
+from ..core.graph import Graph, Link
 
-from .core.graph import topological_sort
-from .observable_graph import ObservableGraph, GraphChange, AttributeChanges
-from .graph_index import GraphAttributeIndex
+from ..core.graph import topological_sort
+from ..core.observable_graph import ObservableGraph, GraphChange, AttributeChanges
+from ..core.graph_index import GraphAttributeIndex
 
 
 ###################
 # ExecutionStatus #
 ###################
-from .core.execution_status import (
+from ..core.execution_status import (
     ExecutionStatus, 
     SucceededStatus,
     DirtyStatus, 
@@ -561,7 +561,7 @@ class EagerEngine:
 
 
         # reject cycles
-        from .core.graph import descendants
+        from ..core.graph import descendants
         if src not in self._graph_config.nodes() or dst not in self._graph_config.nodes():
             raise ValueError("Both link endpoints must exist")
 

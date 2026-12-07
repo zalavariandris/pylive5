@@ -16,7 +16,7 @@ from GraphCook.examples.qt_integration.async_eager_qdageditor import (
     Window,
 )
 from graphcook.core.cache import MemoryCache
-from graphcook.eager_observable_engine import (
+from graphcook.engine.eager_observable_engine import (
     OPERATOR_ATTRIBUTE,
     NodeId,
     OperatorHandle,
@@ -24,7 +24,7 @@ from graphcook.eager_observable_engine import (
     _execute_graph,
     _execute_provider,
 )
-from graphcook.observable_graph import ObservableGraph
+from graphcook.core.observable_graph import ObservableGraph
 from qdageditor5.core.inspector_roles import InspectorRoles
 from qdageditor5.views.node_inspector_view import NodeInspectorView
 

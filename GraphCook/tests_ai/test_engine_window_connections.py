@@ -13,7 +13,7 @@ from qtpy.QtWidgets import QApplication
 
 from GraphCook.examples.qt_integration import async_eager_qdageditor2 as editor
 from graphcook.core.graph import Graph
-from graphcook.eager_observable_engine import NodeId, OperatorHandle
+from graphcook.engine.eager_observable_engine import NodeId, OperatorHandle
 
 
 @pytest.fixture

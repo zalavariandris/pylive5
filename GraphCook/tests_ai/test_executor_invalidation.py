@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "examples" / "qt_integration"
 
 from async_eager_qdageditor3 import EagerExecutor, Snapshot, _NodeConfig  # noqa: E402
 from graphcook.core.graph import Graph  # noqa: E402
-from graphcook.eager_observable_engine import NodeId, OperatorHandle  # noqa: E402
+from graphcook.engine.eager_observable_engine import NodeId, OperatorHandle  # noqa: E402
 
 SCRIPT = """
 CALLS = []

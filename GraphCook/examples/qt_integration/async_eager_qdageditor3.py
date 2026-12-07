@@ -53,7 +53,7 @@ from graphcook.core.execution_status import (
     SucceededStatus, 
     FailedStatus
 )
-from graphcook.eager_observable_engine import (
+from graphcook.engine.eager_observable_engine import (
     OperatorHandle,
     NodeId,
     _execute_provider, 
@@ -64,7 +64,7 @@ from graphcook.eager_observable_engine import (
 from graphcook.core.execution_status import (
     SucceededStatus, FailedStatus, DirtyStatus, RunningStatus
 )
-from graphcook.eager_observable_engine import OperatorSignature
+from graphcook.engine.eager_observable_engine import OperatorSignature
 
 
 from myutils.source_diff import ast_functions_diff
@@ -804,7 +804,7 @@ class ConfigGraphModel(AbstractDAGModel):
         else:
             inputs[inlet] = value
 
-        self._config_graph.set_node(
+        self._config_graph.set_attributes(
             node_id,
             _NodeConfig(__operator__=config["__operator__"], kwargs=inputs),
         )

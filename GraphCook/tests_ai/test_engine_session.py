@@ -14,7 +14,7 @@ from qtpy.QtWidgets import QApplication, QMessageBox, QWidget
 
 from GraphCook.examples.qt_integration import async_eager_qdageditor2 as editor
 from graphcook.core.graph import Graph
-from graphcook.eager_observable_engine import NodeId, OperatorHandle
+from graphcook.engine.eager_observable_engine import NodeId, OperatorHandle
 
 
 SCRIPT = "def value(number=3): return number\ndef double(value): return value * 2\n"

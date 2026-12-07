@@ -1,5 +1,5 @@
 import pytest
-from graphcook.observable_graph import (
+from graphcook.core.observable_graph import (
     ObservableGraph, 
     GraphChange, 
     SetChanges

@@ -10,7 +10,7 @@ from qtpy.QtWidgets import (
     QApplication, QDoubleSpinBox, QLineEdit, QMenu, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from graphcook.eager_observable_engine import EagerEngine, NodeId, OperatorHandle
+from graphcook.engine.eager_observable_engine import EagerEngine, NodeId, OperatorHandle
 from GraphCook.examples.qt_integration.eager_qdageditor import (
     EagerEditorWrapper, EagerGraphModel, NodeInspectorView,
 )

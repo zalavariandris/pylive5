@@ -12,7 +12,7 @@ from graphcook.core.execution_status import (
     FailedStatus
 )
 
-from graphcook.eager_observable_engine import (
+from graphcook.engine.eager_observable_engine import (
     OperatorHandle,
     NodeId,
     OPERATOR_ATTRIBUTE,
