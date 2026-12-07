@@ -51,10 +51,11 @@ class DAG(HasTraits):
 class ExecutionSession(HasTraits):
     script = Str("")
     catalog = Set(Instance(OperatorHandle, allow_none=False))
+    dag = Instance(DAG)
 
-    def __init__(self, dag: DAG) -> None:
-        super().__init__()
-        self.dag = dag
+    def __init__(self, dag: DAG, **traits) -> None:
+        super().__init__(dag=dag, **traits)
+        # self.dag = dag
         # self.results:...
         
         # DEPENDENCY GRAPH SYNC
@@ -74,24 +75,24 @@ class ExecutionSession(HasTraits):
         from myutils.relations import ManyToOneRelation
         self._operator_index = ManyToOneRelation[Node, OperatorHandle|None]()
         self._init_operator_index()
-        self.dag.observe(
-            self._update_operator_index_on_operator_catalog_mutations,
-            [
-                "nodes:items:operator", 
-            ]
-        )
+        # self.dag.observe(
+        #     self._update_operator_index_on_operator_catalog_mutations,
+        #     [
+        #         "nodes:items:operator", 
+        #     ]
+        # )
 
-<<<<<<< HEAD
-        self.observe(
-            self._update_operator_index_on_operator_catalog_mutations,
-            "catalog:items",
-        )
+# <<<<<<< HEAD
+#         self.observe(
+#             self._update_operator_index_on_operator_catalog_mutations,
+#             "catalog:items",
+#         )
 
-        # self._init_operator_index()
-=======
-        self._init_dependency_graph()
-        # self._init_operator_index()  
->>>>>>> de053d4de92e91a1927bdf5c5f86ff61cd1adbbb
+#         # self._init_operator_index()
+# =======
+#         self._init_dependency_graph()
+#         # self._init_operator_index()  
+# >>>>>>> de053d4de92e91a1927bdf5c5f86ff61cd1adbbb
 
     # @observe("dag:nodes:items:inputs.items", post_init=True)
     def _on_inputs_change(
@@ -122,6 +123,7 @@ class ExecutionSession(HasTraits):
             op: OperatorHandle|None = node.operator
             self._operator_index.set(node, op)
 
+    @observe("dag:nodes:items:operator")
     def _update_operator_index_on_operator_catalog_mutations(self, change: TraitChangeEvent) -> None:
         new_op: OperatorHandle|None = change.new
         old_op: OperatorHandle|None = change.old
@@ -419,24 +421,24 @@ def test_operator_index_sync():
 def test_session_smoke_test():
     dag = DAG()
     session = ExecutionSession(dag)
-    node = session.create_node(operator_handle...)
-    session.set_node_input(node, "input_name", value:Literal|Node="input_value") # value or link
-    session.delete_node()
+    # node = session.create_node(operator_handle...)
+    # session.set_node_input(node, "input_name", value:Literal|Node="input_value") # value or link
+    # session.delete_node()
 
-    session.sciprt_failed(...)
-    session.script_executed(...)
-    session.get_script_status
+    # session.sciprt_failed(...)
+    # session.script_executed(...)
+    # session.get_script_status
 
-    session.graph_invalidated...
-    session.graph_executed...
-    session.graph_failed...
-    session.graph_succeeded...
-    session.get_graph_status
-    session.nodes_invalidated(lambda nodes: DirtyStatus)
-    session.nodes_executing(lambda nodes: RunningStatus)
-    session.nodes_failed(lambda nodes: FailedStatus)
-    session.nodes_executed(lambda nodes: SucceededStatus)
-    session.get_node_status
+    # session.graph_invalidated...
+    # session.graph_executed...
+    # session.graph_failed...
+    # session.graph_succeeded...
+    # session.get_graph_status
+    # session.nodes_invalidated(lambda nodes: DirtyStatus)
+    # session.nodes_executing(lambda nodes: RunningStatus)
+    # session.nodes_failed(lambda nodes: FailedStatus)
+    # session.nodes_executed(lambda nodes: SucceededStatus)
+    # session.get_node_status
     
 
 if __name__ == "__main__":
