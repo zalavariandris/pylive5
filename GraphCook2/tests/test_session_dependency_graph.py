@@ -66,7 +66,7 @@ class ExecutionSession():
         )
 
         self._init_dependency_graph()
-        # self._init_operator_index()
+        # self._init_operator_index()  
 
     @observe("dag:nodes:items:inputs.items", post_init=True)
     def _on_inputs_change(
