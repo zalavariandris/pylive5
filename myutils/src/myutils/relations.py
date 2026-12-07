@@ -20,7 +20,7 @@ class ManyToOneRelation(Generic[ChildT, ParentT]):
         self._children.setdefault(parent, set()).add(child)
         self._parent[child] = parent
 
-    def delete(self, child: ChildT, parent: ParentT, ) -> None:
+    def delete(self, child: ChildT, parent: ParentT) -> None:
         if self._parent.get(child) != parent:
             return
 
@@ -40,7 +40,10 @@ class ManyToOneRelation(Generic[ChildT, ParentT]):
     def parent_of(self, child: ChildT) -> ParentT | None:
         return self._parent.get(child)
 
-
+    def clear(self) -> None:
+        self._children.clear()
+        self._parent.clear()
+        
 LeftT = TypeVar("LeftT")
 RightT = TypeVar("RightT")
 class OneToOneRelation(Generic[LeftT, RightT]):

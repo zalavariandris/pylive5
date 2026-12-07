@@ -1,4 +1,7 @@
+from typing import Final, cast
+from graphcook.core.execution_status import DirtyStatus, RunningStatus, FailedStatus, SucceededStatus
 from traits.api import HasTraits, Instance, Dict, Str, Int, Set, ReadOnly
+from dataclasses import dataclass
 from traits.api import Bool, observe
 from traits.observation.events import (
     SetChangeEvent,
@@ -9,18 +12,21 @@ from networkx import MultiDiGraph
 
 
 class Node(HasTraits):
-    name = ReadOnly(Str)
+    name: Final[str] = cast(str, ReadOnly)
     operator = Instance(object)
     inputs = Dict(Str, Instance(object, allow_none=False))
 
-    def __init__(self, name: str, **traits):
-        self._name = name
-        super().__init__(**traits)
-        
+    # def __init__(self,  **traits):
+    #     super().__init__(**traits)
+    #     if "name" not in traits:
+    #         raise ValueError("Node must have a name")
 
     def __str__(self) -> str:
         return f"Node(name={self.name}, operator={self.operator}, inputs={self.inputs})"
 
+@dataclass(frozen=True)
+class OperatorHandle:
+    name:str
 
 class DAG(HasTraits):
     nodes:Set = Set(Instance(Node, allow_none=False))
@@ -42,12 +48,18 @@ class DAG(HasTraits):
 #     }
 # )
 
-class ExecutionSession():
-    def __init__(self, dag: DAG) -> None:
-        self.dag = dag
-        self._deps: MultiDiGraph = MultiDiGraph()
+class ExecutionSession(HasTraits):
+    script = Str("")
+    catalog = Set(Instance(OperatorHandle, allow_none=False))
 
-        # keep the dependency graph in sync
+    def __init__(self, dag: DAG) -> None:
+        super().__init__()
+        self.dag = dag
+        # self.results:...
+        
+        # DEPENDENCY GRAPH SYNC
+        self._deps: MultiDiGraph = MultiDiGraph()
+        self._init_dependency_graph()
         self.dag.observe(
             self._on_nodes_change,
             "nodes.items",
@@ -58,17 +70,25 @@ class ExecutionSession():
             "nodes:items:inputs.items",
         )
 
+        # OPERATORS INDEX SYNC
+        from myutils.relations import ManyToOneRelation
+        self._operator_index = ManyToOneRelation[Node, OperatorHandle|None]()
+        self._init_operator_index()
         self.dag.observe(
-            self._on_operators_change,
+            self._update_operator_index_on_operator_catalog_mutations,
             [
                 "nodes:items:operator", 
             ]
         )
 
-        self._init_dependency_graph()
+        self.observe(
+            self._update_operator_index_on_operator_catalog_mutations,
+            "catalog:items",
+        )
+
         # self._init_operator_index()
 
-    @observe("dag:nodes:items:inputs.items", post_init=True)
+    # @observe("dag:nodes:items:inputs.items", post_init=True)
     def _on_inputs_change(
         self,
         change: TraitChangeEvent | DictChangeEvent,
@@ -90,8 +110,45 @@ class ExecutionSession():
     def _on_nodes_change(self, change: SetChangeEvent | TraitChangeEvent) -> None:
         self._update_dependency_nodes(change)
 
-    def _on_operators_change(self, change: TraitChangeEvent) -> None:
-        print("Operators changed:", change)
+    # sync operator index
+    def _init_operator_index(self) -> None:
+        self._operator_index.clear()
+        for node in self.dag.nodes:
+            op: OperatorHandle|None = node.operator
+            self._operator_index.set(node, op)
+
+    def _update_operator_index_on_operator_catalog_mutations(self, change: TraitChangeEvent) -> None:
+        new_op: OperatorHandle|None = change.new
+        old_op: OperatorHandle|None = change.old
+        if old_op is not None:
+            self._operator_index.delete(change.object, old_op) # todo: this is unnecessary, since setting the new operator will overwrite the old one
+        if new_op is not None:
+            self._operator_index.set(change.object, new_op)
+
+    def _update_operator_index_on_graph_mutations(self, change: SetChangeEvent | TraitChangeEvent) -> None:
+        match change:
+            case SetChangeEvent():
+                nodes_removed = change.removed
+                nodes_added = change.added
+            case TraitChangeEvent():
+                nodes_removed = change.old - change.new
+                nodes_added = change.new - change.old
+            case _:
+                raise ValueError("Unexpected change type")
+
+        for node in nodes_removed:
+            op:OperatorHandle|None = node.operator
+            self._operator_index.delete(node, op)
+
+        for node in nodes_added:
+            op:OperatorHandle|None = node.operator
+            self._operator_index.set(node, op)
+
+    def operator_of(self, node: Node) -> OperatorHandle|None:
+        return self._operator_index.parent_of(node)
+
+    def nodes_using(self, op: OperatorHandle) -> set[Node]:
+        return set(self._operator_index.children_of(op))
 
     # sync dependency graph
     def _init_dependency_graph(self) -> None:
@@ -122,21 +179,18 @@ class ExecutionSession():
                     input_value, node, key=input_name
                 )
 
-    def _update_dependency_nodes(
-        self,
-        change: SetChangeEvent | TraitChangeEvent,
-    ) -> None:
-        if isinstance(change, SetChangeEvent):
-            removed = change.removed
-            added = change.added
-        else:
-            removed = change.old - change.new
-            added = change.new - change.old
+    def _update_dependency_nodes(self, change: SetChangeEvent | TraitChangeEvent) -> None:
+        match change:
+            case SetChangeEvent():
+                nodes_removed = change.removed
+                nodes_added = change.added
+            case TraitChangeEvent():
+                nodes_removed = change.old - change.new
+                nodes_added = change.new - change.old
+            case _:
+                raise ValueError("Unexpected change type")
 
-        # Stop watching all removed nodes before changing connections.
-
-
-        for node in removed:
+        for node in nodes_removed:
             if not self._deps.has_node(node):
                 continue
 
@@ -150,15 +204,11 @@ class ExecutionSession():
 
             self._deps.remove_node(node)
 
-        for node in added:
+        for node in nodes_added:
             self._deps.add_node(node)
             self._init_dependency_edges(node)
 
-    def _update_dependency_links(
-        self,
-        node: Node,
-        change: TraitChangeEvent | DictChangeEvent,
-    ) -> None:
+    def _update_dependency_links(self, node: Node, change: TraitChangeEvent | DictChangeEvent) -> None:
         if isinstance(change, DictChangeEvent):
             removed = change.removed
             added = change.added
@@ -183,9 +233,25 @@ class ExecutionSession():
                     new_value, node, key=input_name
                 )
 
+    # execution
+    def execute_script(self) -> None:
+        ...
+
+    def invalidate_operator(self, op: OperatorHandle) -> None:
+        ...
+
+    def invalidate_node(self, node: Node) -> None:
+        ...
+
+    def execute(self) -> None:
+        # execute current node
+        ...
+
+    
+
 
 import pytest
-
+# Test Dependency graph synchronization with DAG mutations
 def test_dag_initialization_updates_dependency_graph():
     dag = DAG()
     the_name = Node(name="the_name")
@@ -237,7 +303,7 @@ def test_dag_mutation_updates_dependency_graph():
     assert node1 not in session._deps.nodes()
     assert node2 not in session._deps.nodes()
 
-def test_initial_dependency_chain_is_registered() -> None:
+def test_initial_dependency_chain_is_registered():
     leaf = Node(name="leaf")
     middle = Node(name="middle", inputs={"source": leaf})
     root = Node(name="root", inputs={"source": middle})
@@ -259,8 +325,7 @@ def test_initial_dependency_chain_is_registered() -> None:
     assert extra in dag.nodes
     assert session._deps.has_edge(extra, leaf, key="source")
 
-
-def test_removing_node_disconnects_consumers() -> None:
+def test_removing_node_disconnects_consumers():
     dag = DAG()
     session = ExecutionSession(dag)
     consumer, dependency = Node(name="consumer"), Node(name="dependency")
@@ -292,8 +357,7 @@ def test_removing_node_disconnects_consumers() -> None:
     consumer.inputs["left"] = dependency
     assert session._deps.has_edge(dependency, consumer, key="left")
 
-
-def test_replacing_nodes_updates_graph_and_callbacks() -> None:
+def test_replacing_nodes_updates_graph_and_callbacks():
     old, retained, new = Node(name="old"), Node(name="retained"), Node(name="new")
     dag = DAG(nodes={old, retained})
     session = ExecutionSession(dag)
@@ -318,6 +382,57 @@ def test_replacing_nodes_updates_graph_and_callbacks() -> None:
 
     retained.inputs["source"] = new
     assert session._deps.has_edge(new, retained, key="source")
+
+# Test OperatorIndex synchronization with operator catalog mutations
+def test_operator_index_sync():
+    dag = DAG()
+    # setup graph with operators
+    the_name_op = OperatorHandle("the_name")
+    the_greeting_op = OperatorHandle("the_greeting")
+    hello_world_op = OperatorHandle("hello_world")
+    the_name = Node(operator=the_name_op, name="the_name")
+    dag.nodes.add(the_name)
+    the_greeting = Node(operator=the_greeting_op, name="the_greeting")
+    dag.nodes.add(the_greeting)
+    hello_world = Node(operator=hello_world_op, name="hello_world")
+    dag.nodes.add(hello_world)
+    hello2 = Node(operator=hello_world_op, name="hello_world")
+    dag.nodes.add(hello2)
+    
+    # test_initial operator_idx
+    session = ExecutionSession(dag)
+    assert all(
+        node in session.nodes_using(hello_world_op) 
+        for node in {hello_world, hello2}
+    )
+
+    # test index sync to DAG
+    hello2.operator = the_name_op
+    assert hello2 not in session.nodes_using(hello_world_op)
+    assert hello2 in session.nodes_using(the_name_op)
+
+def test_session_smoke_test():
+    dag = DAG()
+    session = ExecutionSession(dag)
+    node = session.create_node(operator_handle...)
+    session.set_node_input(node, "input_name", value:Literal|Node="input_value") # value or link
+    session.delete_node()
+
+    session.sciprt_failed(...)
+    session.script_executed(...)
+    session.get_script_status
+
+    session.graph_invalidated...
+    session.graph_executed...
+    session.graph_failed...
+    session.graph_succeeded...
+    session.get_graph_status
+    session.nodes_invalidated(lambda nodes: DirtyStatus)
+    session.nodes_executing(lambda nodes: RunningStatus)
+    session.nodes_failed(lambda nodes: FailedStatus)
+    session.nodes_executed(lambda nodes: SucceededStatus)
+    session.get_node_status
+    
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
