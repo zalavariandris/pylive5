@@ -172,6 +172,15 @@ class ObservableDict[K: Hashable, V](Mapping[K, V]):
                 updated={}
             ))
 
+    def __delitem__(self, key: K) -> None:
+        old_value = self._items[key]
+        del self._items[key]
+        self.notify(MappingChanges(kind="map", 
+            added={}, 
+            removed={key: old_value}, 
+            updated={}
+        ))
+
     def update(self, items: Mapping[K, V]) -> None:
         self._commit({**self._items, **items})
 

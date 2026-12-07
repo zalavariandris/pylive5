@@ -1,0 +1,22 @@
+{
+  "script": "def the_name():\n    return \"Mása\"\n    \ndef the_greeting():\n    return \"Hey\"\n    \ndef hello_world(name:str, greeting:str='Hello'):\n    return f\"{greeting} {name}!\"",
+  "graph": {
+    "nodes": {
+      "Indigo Salamander": {
+        "__operator__": "hello_world",
+        "kwargs": {}
+      },
+      "Tomato Dinosaur": {
+        "__operator__": "the_name",
+        "kwargs": {}
+      }
+    },
+    "links": [
+      {
+        "source": "Tomato Dinosaur",
+        "target": "Indigo Salamander",
+        "inlet": "name"
+      }
+    ]
+  }
+}
