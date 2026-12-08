@@ -4,7 +4,7 @@ import pytest
 from traits.api import TraitError
 from traits.observation.events import SetChangeEvent, TraitChangeEvent
 
-from GraphCook2.tests.test_session_dependency_graph import (
+from GraphCook2.tests.test_session_hastraits import (
     DAG,
     ExecutionSession,
     Node,

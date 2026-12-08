@@ -9,27 +9,38 @@ from traits.observation.events import (
     TraitChangeEvent,
 )
 from networkx import MultiDiGraph
+import psygnal
+
+from dataclasses import dataclass, field
+from typing import ClassVar, Final
+
+from psygnal import SignalGroupDescriptor
+from psygnal.containers import EventedDict, EventedSet
 
 
-class Node(HasTraits):
-    name: Final[str] = cast(str, ReadOnly)
-    operator = Instance(object)
-    inputs = Dict(Str, Instance(object, allow_none=False))
+@dataclass(eq=False)
+class Node:
+    name: Final[str]
+    operator: object = None
+    inputs: EventedDict[str, object] = field(
+        default_factory=EventedDict
+    )
 
-    # def __init__(self,  **traits):
-    #     super().__init__(**traits)
-    #     if "name" not in traits:
-    #         raise ValueError("Node must have a name")
+    events: ClassVar[SignalGroupDescriptor] = SignalGroupDescriptor()
 
-    def __str__(self) -> str:
-        return f"Node(name={self.name}, operator={self.operator}, inputs={self.inputs})"
 
 @dataclass(frozen=True)
 class OperatorHandle:
-    name:str
+    name: str
 
-class DAG(HasTraits):
-    nodes:Set = Set(Instance(Node, allow_none=False))
+
+@dataclass(eq=False)
+class DAG:
+    nodes: EventedSet[Node] = field(
+        default_factory=EventedSet
+    )
+
+    events: ClassVar[SignalGroupDescriptor] = SignalGroupDescriptor()
 
 
 
@@ -67,17 +78,6 @@ class ExecutionSession(HasTraits):
         #     ]
         # )
 
-# <<<<<<< HEAD
-#         self.observe(
-#             self._update_operator_index_on_operator_catalog_mutations,
-#             "catalog:items",
-#         )
-
-#         # self._init_operator_index()
-# =======
-#         self._init_dependency_graph()
-#         # self._init_operator_index()  
-# >>>>>>> de053d4de92e91a1927bdf5c5f86ff61cd1adbbb
 
     # @observe("dag:nodes:items:inputs.items", post_init=True)
     def _on_inputs_change(
