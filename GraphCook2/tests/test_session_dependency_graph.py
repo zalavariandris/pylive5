@@ -31,22 +31,7 @@ class OperatorHandle:
 class DAG(HasTraits):
     nodes:Set = Set(Instance(Node, allow_none=False))
 
-# state = reactive(
-#     {
-#         "nodes": [
-#             {
-#                 "name": "groceries", 
-#                 "operator": False,
-#                 "inputs": {}
-#             },
-#             {
-#                 "name": "dishes", 
-#                 "operator": True,
-#                 "inputs": {}
-#             },
-#         ],
-#     }
-# )
+
 
 class ExecutionSession(HasTraits):
     script = Str("")

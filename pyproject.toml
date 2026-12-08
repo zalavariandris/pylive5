@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 
 dependencies = [
+    "psygnal>=0.17.0",
     "pyflow5",
     "PyGraphRT2",
     "pyside6-qtads>=5.1.1.1",
