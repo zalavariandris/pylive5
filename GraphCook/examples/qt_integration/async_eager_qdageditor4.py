@@ -44,11 +44,11 @@ import json
 from graphcook.engine.eager_observable_engine2 import (
     EMPTY,
     EagerExecutionSession,
-    InletSignature, 
-    OperatorHandle, 
+    
     NodeId,
     Link,
-    _NodeConfig, 
+    OperatorHandle, 
+    InletSignature, 
     OperatorSignature,
 
     NodeStatus,
@@ -113,7 +113,14 @@ def _die_on_unhandled_exception(
     traceback.print_exception(exc_type, exc_value, exc_traceback)
     sys.stderr.flush()
     os._exit(1)
-threading.excepthook = _die_on_unhandled_exception
+
+def _die_on_thread_exception(args: threading.ExceptHookArgs) -> None:
+    _die_on_unhandled_exception(
+        args.exc_type,
+        args.exc_value,
+        args.exc_traceback,
+    )
+threading.excepthook = _die_on_thread_exception
 # threading.excepthook = lambda args: print("THREAD DIED:", args.exc_type.__name__, args.exc_value)
 sys.excepthook = _die_on_unhandled_exception
 

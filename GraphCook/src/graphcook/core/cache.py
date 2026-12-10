@@ -34,8 +34,9 @@ class MemoryCache(Mapping[KeyT, ValueT]):
     def save(self, key: KeyT, value: ValueT) -> None:
         self._items[key] = value
 
-    def remove(self, key: KeyT) -> None:
-        self._items.pop(key, None)
+    def remove(self, *keys: KeyT) -> None:
+        for key in keys:
+            self._items.pop(key, None)
 
     def clear(self) -> None:
         self._items.clear()

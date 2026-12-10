@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 
 [manifest]
@@ -660,6 +660,7 @@ dependencies = [
     { name = "qtframelesskit" },
     { name = "rich" },
     { name = "traits" },
+    { name = "types-networkx" },
     { name = "unique-names-generator" },
 ]
 
@@ -688,6 +689,7 @@ requires-dist = [
     { name = "qtframelesskit", specifier = ">=0.2.0" },
     { name = "rich", specifier = ">=15.0.0" },
     { name = "traits", specifier = ">=7.3.0" },
+    { name = "types-networkx", specifier = ">=3.6.1.20261204" },
     { name = "unique-names-generator", specifier = ">=1.0.2" },
 ]
 provides-extras = ["exe"]
@@ -1245,6 +1247,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/cb/76/e749b27f2733d2bf94cea01f2b10788070d1732a61cd8f3f953e0495d3f8/traits-7.3.0-cp315-cp315t-win32.whl", hash = "sha256:6c752080914551d2c70eacd463f719874f140008cb259c8db4813cac4f4cc4bc", size = 5034662, upload-time = "2026-10-27T10:25:00.739Z" },
     { url = "https://files.pythonhosted.org/packages/54/83/f3e06cd3f71a7a5e88566b24043c347351555f436928c742c7cb77f6787c/traits-7.3.0-cp315-cp315t-win_amd64.whl", hash = "sha256:490b366b2b0cb8176d72c1528b204b8cf6c528bc76d02ba9cd870be23fcf2125", size = 5037410, upload-time = "2026-10-27T10:25:02.397Z" },
     { url = "https://files.pythonhosted.org/packages/38/f1/b4c9b0e009d58508a8d07dfb9bcee696e3e9314f708c0988c09271adbc17/traits-7.3.0-cp315-cp315t-win_arm64.whl", hash = "sha256:3ea69cb14861b3204f1c009a2205128b9a70b453df3810354ddb49736c68db04", size = 5037731, upload-time = "2026-10-27T10:25:04.106Z" },
+]
+
+[[package]]
+name = "types-networkx"
+version = "3.6.1.20261204"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/af/a0/1923e229591dfaa2ee486a30c19d27c82f5680ecc0539c1682838310c9f7/types_networkx-3.6.1.20261204.tar.gz", hash = "sha256:11080e935777a3f53501662eb77e98b4fd62f03cad5a582edd68d87cb0a074ea", size = 78066, upload-time = "2026-12-04T02:37:43.009Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/81/15/ec610095ee4d4ce82b293ee0a60691c5662c71b62e0a6f5851ef191b9a6e/types_networkx-3.6.1.20261204-py3-none-any.whl", hash = "sha256:1f6bced01e89b98be90a46d298949ff3e74d1d0363ced03ec2ddeab975cae516", size = 168166, upload-time = "2026-12-04T02:37:41.909Z" },
 ]
 
 [[package]]

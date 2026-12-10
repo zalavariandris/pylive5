@@ -224,3 +224,20 @@ class Graph(Generic[NodeKeyT, AttributesT]):
         if not isinstance(key, str):
             raise TypeError("Attribute keys must be strings")
         self._nodes[node].pop(key, None)
+
+def _copy_graph(graph: GraphProtocol) -> Graph:
+    """Copy topology and input dictionaries, sharing the individual input values.
+
+    Accept the previous graph protocol when constructing a session from a graph.
+    All session storage and evaluation snapshots use a plain MultiDiGraph.
+    """
+
+    copied = Graph()
+    for node in graph.nodes():
+        copied.add_node(node, **graph.attributes(node))
+    for link in graph.links():
+        copied.add_link(link.source, link.target, key=link.inlet)
+
+    for attributes in copied.nodes.values():
+        attributes["kwargs"] = dict(attributes["kwargs"])
+    return copied

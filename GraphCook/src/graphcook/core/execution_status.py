@@ -22,7 +22,7 @@ class SucceededStatus[T]:
 
 @dataclass(frozen=True)
 class FailedStatus:
-    reason: Exception
+    reason: BaseException
 
 type ExecutionStatus[T] = (
     DirtyStatus | RunningStatus | SucceededStatus[T] | FailedStatus
