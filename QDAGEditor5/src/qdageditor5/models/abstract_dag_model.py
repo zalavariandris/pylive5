@@ -127,17 +127,33 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
     def __init__(self, parent=None) -> None:
         super().__init__(parent=parent)
         
-        # message queue for batching operations
-        self._message_queue: list[GraphMessage] = []
+        # Stack of unfinished begin/end operations, completed in reverse order.
+        self._pending_operations: list[GraphMessage] = []
+
+    def _popOperation[MessageT: GraphMessage](
+        self, expected_type: type[MessageT],
+    ) -> MessageT:
+        if not self._pending_operations:
+            raise RuntimeError(
+                f"Cannot end {expected_type.__name__}: no pending operation."
+            )
+
+        message = self._pending_operations[-1]
+        if not isinstance(message, expected_type):
+            raise RuntimeError(
+                f"Expected {expected_type.__name__}, "
+                f"but the pending operation is {message!r}."
+            )
+
+        self._pending_operations.pop()
+        return message
 
     def _beginResetModel(self) -> None:
-        assert len(self._message_queue) == 0, "Message queue should be empty before resetting the model."
-        self._message_queue.append(ResetModelMessage())
+        self._pending_operations.append(ResetModelMessage())
         self.modelAboutToBeReset.emit()
 
     def _endResetModel(self) -> None:
-        msg = self._message_queue.pop()
-        assert isinstance(msg, ResetModelMessage), f"Expected ResetModelMessage, got {type(msg)}"
+        self._popOperation(ResetModelMessage)
         self.modelReset.emit()
 
     # == NODES API ==
@@ -180,28 +196,22 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
         return False
 
     def _beginAddNodes(self, nodes: Iterable[NodeName]) -> None:
-        assert len(self._message_queue) == 0, "Message queue should be empty before inserting cells."
         new_nodes = tuple(nodes)
-        self._message_queue.append(AddNodeMessage(new_nodes))
+        self._pending_operations.append(AddNodeMessage(new_nodes))
         self.nodesAboutToBeAdded.emit(new_nodes)
 
     def _endAddNodes(self) -> None:
-        msg = self._message_queue.pop()
-        assert isinstance(msg, AddNodeMessage), f"Expected AddNodeMessage, got {type(msg)}"
+        msg = self._popOperation(AddNodeMessage)
         self.nodesAdded.emit(msg.nodes)
 
     def _beginRemoveNodes(self, nodes: Iterable[NodeName]) -> None:
-        assert len(self._message_queue) == 0, "Message queue should be empty before inserting cells."
         nodes_to_remove = tuple(nodes)
-        if not nodes_to_remove:
-            return
 
-        self._message_queue.append(RemoveNodeMessage(nodes_to_remove))
+        self._pending_operations.append(RemoveNodeMessage(nodes_to_remove))
         self.nodesAboutToBeRemoved.emit(nodes_to_remove)
 
     def _endRemoveNodes(self) -> None:
-        msg = self._message_queue.pop()
-        assert isinstance(msg, RemoveNodeMessage), f"Expected RemoveNodeMessage, got {type(msg)}"
+        msg = self._popOperation(RemoveNodeMessage)
         self.nodesRemoved.emit(msg.nodes)
     
     # == INLETS API ==
@@ -233,13 +243,11 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
     
         if node not in self.nodes():
             raise ValueError(f"Node {node} does not exist in the model.")
-        assert len(self._message_queue) == 0, "Message queue should be empty before inserting cells."
         msg = ResetInletsMessage(node)
-        self._message_queue.append(msg)
+        self._pending_operations.append(msg)
 
     def _endResetInlets(self) -> None:
-        msg = self._message_queue.pop()
-        assert isinstance(msg, ResetInletsMessage), f"Expected ResetInletsMessage, got {type(msg)}"
+        msg = self._popOperation(ResetInletsMessage)
         node = msg.node
         self.inletsReset.emit(node)
 
@@ -261,13 +269,11 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
         if node not in self.nodes():
             raise ValueError(f"Node {node} does not exist in the model.")
         
-        assert len(self._message_queue) == 0, "Message queue should be empty before inserting cells."
         msg = ResetOutletsMessage(node)
-        self._message_queue.append(msg)
+        self._pending_operations.append(msg)
 
     def _endResetOutlets(self) -> None:
-        msg = self._message_queue.pop()
-        assert isinstance(msg, ResetOutletsMessage), f"Expected ResetOutletsMessage, got {type(msg)}"
+        msg = self._popOperation(ResetOutletsMessage)
         self.outletsReset.emit(msg.node)
 
     # == LINKS API ==
@@ -305,24 +311,21 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
     def _beginAddLinks(self, links: Iterable[DirectionalLinkId]) -> None:
         """Begin the process of adding multiple links at once.
         Raises ValueError if any of the links already exist in the model."""
-        assert len(self._message_queue) == 0, "Message queue should be empty before inserting cells."
         new_links = tuple(links)
         for link in new_links:
             self._validateNewLink(link)
 
         msg = AddLinkMessage(new_links)
-        self._message_queue.append(msg)
+        self._pending_operations.append(msg)
         self.linksAboutToBeAdded.emit(new_links)
 
     def _endAddLinks(self) -> None:
-        msg = self._message_queue.pop()
-        assert isinstance(msg, AddLinkMessage), f"Expected AddLinkMessage, got {type(msg)}" 
+        msg = self._popOperation(AddLinkMessage)
         self.linksAdded.emit(msg.links)
 
     def _beginRemoveLinks(self, links: Iterable[DirectionalLinkId]) -> None:
         """Begin the process of removing multiple links at once.
         raises ValueError if any of the links do not exist in the model."""
-        assert len(self._message_queue) == 0, "Message queue should be empty before removing links."
         links_to_remove = tuple(links)
         for link in links_to_remove:
             assert isinstance(link, tuple)
@@ -333,12 +336,11 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
                 raise ValueError(f"Link {link} does not exist in the model.")
 
         msg = RemoveLinkMessage(links_to_remove)
-        self._message_queue.append(msg)
+        self._pending_operations.append(msg)
         self.linksAboutToBeRemoved.emit(links_to_remove)
 
     def _endRemoveLinks(self) -> None:
-        msg = self._message_queue.pop()
-        assert isinstance(msg, RemoveLinkMessage), f"Expected RemoveLinkMessage, got {type(msg)}"
+        msg = self._popOperation(RemoveLinkMessage)
         self.linksRemoved.emit(msg.links)
 
     # == CUSTOMIZATION API ==

@@ -205,7 +205,7 @@ class PyGraphRTGraphModel(AbstractDAGModel):
     def _on_rt_nodes_added(self, nodes: list[rt2.NodeRef]) -> None:
         if self._closed:
             return
-        if any(isinstance(msg, AddNodeMessage) for msg in self._message_queue):
+        if any(isinstance(msg, AddNodeMessage) for msg in self._pending_operations):
             return  # addNode already owns the source notification pair.
         
         names = tuple(node_ref.name() for node_ref in nodes)
@@ -218,7 +218,7 @@ class PyGraphRTGraphModel(AbstractDAGModel):
     def _on_rt_nodes_removed(self, nodes: list[rt2.NodeRef]) -> None:
         if self._closed:
             return
-        if any(isinstance(msg, RemoveNodeMessage) for msg in self._message_queue):
+        if any(isinstance(msg, RemoveNodeMessage) for msg in self._pending_operations):
             return  # removeNodes already owns the source notification pair.
         names = tuple(node.name() for node in nodes)
         
@@ -264,7 +264,7 @@ class PyGraphRTGraphModel(AbstractDAGModel):
         # Model commands already own their link notification pairs. Runtime
         # edits have committed, so use a reset for any remaining link changes
         # rather than issuing about-to notifications against the new graph.
-        for message in self._message_queue:
+        for message in self._pending_operations:
             if isinstance(message, AddLinkMessage):
                 added_links.difference_update(message.links)
             elif isinstance(message, RemoveLinkMessage):
@@ -406,7 +406,7 @@ class PyGraphRTGraphModel(AbstractDAGModel):
         positions = {name: position for name, position in self._positions.items()
                      if name in node_names}
         # Recovery deliberately abandons notifications left open by a failed edit.
-        self._message_queue.clear()
+        self._pending_operations.clear()
         self._beginResetModel()
         self._operator_parameters_cache.clear()
         self._positions = defaultdict(lambda: (0.0, 0.0), positions)
