@@ -11,7 +11,7 @@ import json
 # import engine #
 #################
 
-from graphcook.engine.eager_obsrvable_engine2 import (
+from graphcook.engine.eager_observable_engine2 import (
     EMPTY,
     EagerExecutionSession,
     InletSignature, 
@@ -84,18 +84,19 @@ threading.excepthook = _die_on_thread_exception
 ##########
 class OperatorCatalogModel(QAbstractListModel):
     _catalog_changed = Signal()
+
     def __init__(self, session: EagerExecutionSession, parent:QWidget|None=None):
         super().__init__(parent=parent)
         self._session = session
 
+        session.operators_change.connect(lambda event: self._catalog_changed.emit())
         self._catalog_changed.connect(self._reset)
-        session.operator_catalog.listen(lambda event: self._catalog_changed.emit())
 
-        self._operator_indexes: list[OperatorHandle] = [handle for handle in session.operator_catalog]
+        self._operator_indexes: list[OperatorHandle] = [handle for handle in self._session.operators()]
 
     def _reset(self) -> None:
         self.beginResetModel()
-        self._operator_indexes = list(self._session.operator_catalog)
+        self._operator_indexes = list(self._session.operators())
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -119,11 +120,12 @@ class OperatorCatalogModel(QAbstractListModel):
 
 class SessionGraphModel(AbstractDAGModel):
     node_status_changed = Signal(object)
+
     def __init__(self, session: EagerExecutionSession, parent=None):
         super().__init__(parent)
         self._session = session
-        self._config_graph = self._session.graph
-        self._session.statuses.listen(lambda change: self.node_status_changed.emit(change))
+        self._session.node_status_changed.connect(
+            lambda nodes: self.node_status_changed.emit(nodes))
         self.node_status_changed.connect(self._on_node_statuses_changed)
 
     # Adapter
@@ -141,26 +143,16 @@ class SessionGraphModel(AbstractDAGModel):
             link.inlet,
         )
 
-    def _on_node_statuses_changed(self, change: MappingChanges):
-        nodes_needs_update:set[NodeId] = set()
-        for node_id in change.get("added", {}):
-            nodes_needs_update.add(node_id)
-
-        for node_id in change.get("removed", {}):
-            nodes_needs_update.add(node_id)
-
-        for node_id in change.get("updated", {}):
-            nodes_needs_update.add(node_id)
-        print("Nodes needs update:", nodes_needs_update)
+    def _on_node_statuses_changed(self, changed: list[NodeId]):
         self.nodesDataChanged.emit(
-            [self._mapFromSource(node_id) for node_id in nodes_needs_update], 
+            [self._mapFromSource(node_id) for node_id in changed], 
             [1], 
             []
         )
 
     # READ
     def nodes(self) -> Iterable[NodeName]:
-        return tuple(self._mapFromSource(node_id) for node_id in self._session.graph.nodes())
+        return tuple(self._mapFromSource(node_id) for node_id in self._session.nodes())
 
     def nodeColumnCount(self, node: NodeName) -> int:
         return 2
@@ -171,8 +163,7 @@ class SessionGraphModel(AbstractDAGModel):
                 match role:
                     case Qt.ItemDataRole.DisplayRole:
                         node_id = self._mapToSource(node_name)
-                        node_data:_NodeConfig = self._config_graph.attributes(node_id)
-                        handle = node_data['__operator__']
+                        handle = self._session.operator_of(node_id)
                         if handle is None:
                             return "<No Op>"
                         return handle.name
@@ -180,7 +171,7 @@ class SessionGraphModel(AbstractDAGModel):
                 match role:
                     case Qt.ItemDataRole.DisplayRole:
                         node_id = self._mapToSource(node_name)
-                        status: NodeStatus | None = self._session.statuses.get(node_id)
+                        status: NodeStatus | None = self._session.node_status(node_id)
                         match status:
                             case SucceededStatus() as success:
                                 return f"✨{success.duration_seconds}s"
@@ -195,7 +186,7 @@ class SessionGraphModel(AbstractDAGModel):
 
                     case Qt.ItemDataRole.ForegroundRole:
                         node_id = self._mapToSource(node_name)
-                        status: NodeStatus | None = self._session.statuses.get(node_id)
+                        status: NodeStatus | None = self._session.node_status(node_id)
                         match status:
                             case SucceededStatus():
                                 return None
@@ -208,19 +199,26 @@ class SessionGraphModel(AbstractDAGModel):
                     
                     case Qt.ItemDataRole.EditRole:
                         node_id = self._mapToSource(node_name)
-                        status: NodeStatus | None = self._session.statuses.get(node_id)
+                        status: NodeStatus | None = self._session.node_status(node_id)
                         return status
             case _:
                 return None
 
     def inlets(self, node: NodeName) -> Iterable[InletName]:
         node_id = self._mapToSource(node)
-        input_inlets = self._config_graph.attributes(node_id)["kwargs"]
-        linked_inlets = [link.inlet for link in self._config_graph.in_links(node_id)]
+        input_inlets = self._session.attributes(node_id)
+        linked_inlets = [
+            link.inlet for link
+            in self._session.links(node_id)
+            if self._mapFromSource(link.target) == node
+        ]
 
-        signatures: dict[OperatorHandle, OperatorSignature] = self._session.operator_catalog
-        node_data:_NodeConfig = self._config_graph.attributes(node_id)
-        handle = node_data['__operator__']
+        signatures: dict[OperatorHandle, OperatorSignature] = {
+            op: self._session.operator_signature(op)
+            for op in self._session.operators()
+        }
+
+        handle = self._session.operator_of(node_id)
         if handle:
             signature = signatures.get(handle)
             declared_inlets = signature.inlets if signature is not None else {}
@@ -229,16 +227,18 @@ class SessionGraphModel(AbstractDAGModel):
         yield from dict.fromkeys((*declared_inlets, *input_inlets, *linked_inlets))
 
     def inletData(self, node: NodeName, inlet: InletName, role:int=Qt.ItemDataRole.DisplayRole) -> Any:
-        attributes: _NodeConfig = self._config_graph.attributes(self._mapToSource(node))
+        attributes = list(self._session.attributes(self._mapToSource(node)))
+        handle = self._session.operator_of(self._mapToSource(node))
+        node_id = self._mapToSource(node)
         match role:
             case Qt.ItemDataRole.DisplayRole:
-                return f"{attributes['kwargs'].get(str(inlet))}"
+                return f"{self._session.attribute(node_id, str(inlet))}"
             
             case Qt.ItemDataRole.EditRole:
-                if inlet in attributes["kwargs"]:
-                    return attributes["kwargs"][str(inlet)]
+                if inlet in attributes:
+                    return self._session.attribute(node_id, str(inlet))
                 
-                elif signature:=self._session.operator_catalog.get(attributes['__operator__']):
+                elif signature:=self._session.operator_signature(handle):
                     if str(inlet) not in signature.inlets:
                         return
                     
@@ -265,34 +265,35 @@ class SessionGraphModel(AbstractDAGModel):
         return None
 
     def inLinks(self, target_node: NodeName, inlet: InletName) -> Iterable[DirectionalLinkId]:
-        for link in self._config_graph.in_links(self._mapToSource(target_node)):
-            if link.inlet == inlet:
+        for link in self._session.links(self._mapToSource(target_node)):
+            if self._mapFromSource(link.target) == target_node and link.inlet == inlet:
                 yield self._mapLinkToSource(link)
 
     def outLinks(self, source_node: NodeName, outlet: OutletName) -> Iterable[DirectionalLinkId]:
         if outlet != "out":
             return
-        for link in self._config_graph.out_links(self._mapToSource(source_node)):
-            yield self._mapLinkToSource(link)
+        for link in self._session.links(self._mapToSource(source_node)):
+            src, dst, inlet = link.source, link.target, link.inlet
+            if self._mapFromSource(src) == source_node:
+                yield self._mapLinkToSource(link)
 
     def links(self) -> Iterable[DirectionalLinkId]:
-        for link in self._config_graph.links():
+        for link in self._session.links():
             yield self._mapLinkToSource(link)
 
     # CREATE
     def addNode(self, handle: OperatorHandle) -> NodeName:
+        # generate a unique node id for the new node
         node_id = NodeId(get_random_name())
-        while node_id in self._config_graph.nodes():
+        while node_id in self._session.nodes():
             node_id = NodeId(get_random_name())
-            
-        node = self._mapFromSource(node_id)
 
-        self._beginAddNodes([node])
-        self._config_graph.add_node(
-            node_id, _NodeConfig(__operator__=handle, kwargs={})
-        )
+        node_name = self._mapFromSource(node_id)
+
+        self._beginAddNodes([node_name])
+        self._session.add_node(node_id, handle)
         self._endAddNodes()
-        return node
+        return node_name
 
     def addLink(
         self, source: NodeName, outlet: OutletName, target: NodeName, inlet: InletName,
@@ -300,30 +301,40 @@ class SessionGraphModel(AbstractDAGModel):
         source_id = self._mapToSource(source)
         target_id = self._mapToSource(target)
         self._beginAddLinks([(source, outlet, target, inlet)])
-        self._config_graph.add_link(source_id, target_id, str(inlet))
+        self._session.add_link(source_id, target_id, str(inlet))
         self._endAddLinks()
 
     # UPDATE
     def setInletData(self, node: NodeName, inlet: InletName, value: Any, role:int=Qt.ItemDataRole.EditRole) -> bool:
-        if role != Qt.ItemDataRole.EditRole or not isinstance(inlet, str):
+        if role != Qt.ItemDataRole.EditRole:
             return False
 
         node_id = self._mapToSource(node)
-        config = self._config_graph.attributes(node_id)
-        inputs = dict(config["kwargs"])
-        previous_inlets = tuple(self.inlets(node))
+        # node_inputs = self._session.attributes(node_id)
+        # operator_handle = self._session.operator_of(node_id)
+        # previous_inlets = tuple(self.inlets(node))
+
+        # if value is self.EMPTY:
+        #     node_inputs.pop(inlet, None)
+        # else:
+        #     node_inputs[inlet] = value
 
         if value is self.EMPTY:
-            inputs.pop(inlet, None)
+            self._session.unset_attribute(node_id, inlet)
         else:
-            inputs[inlet] = value
 
-        self._config_graph.set_attributes(
-            node_id,
-            _NodeConfig(__operator__=config["__operator__"], kwargs=inputs),
-        )
-        if tuple(self.inlets(node)) != previous_inlets:
-            self.inletsReset.emit(node)
+            self._session.set_attribute(
+                node_id,
+                inlet, 
+                value
+                # _NodeConfig(
+                #     __operator__=operator_handle, 
+                #     kwargs=node_inputs
+                # ),
+            )
+        # if tuple(self.inlets(node)) != previous_inlets:
+        #     self.inletsReset.emit(node)
+
         self.inletDataChanged.emit(node, (inlet,), [])
         return True
 
@@ -333,7 +344,7 @@ class SessionGraphModel(AbstractDAGModel):
         if not nodes:
             return True
         node_ids = tuple(self._mapToSource(node) for node in nodes)
-        existing_nodes = set(self._config_graph.nodes())
+        existing_nodes = set(self._session.nodes())
         for node_id in node_ids:
             if node_id not in existing_nodes:
                 raise KeyError(node_id)
@@ -346,7 +357,7 @@ class SessionGraphModel(AbstractDAGModel):
 
         self._beginRemoveNodes(nodes)
         for node_id in node_ids:
-            self._config_graph.remove_node(node_id)
+            self._session.remove_node(node_id)
         self._endRemoveNodes()
         return True
 
@@ -358,7 +369,7 @@ class SessionGraphModel(AbstractDAGModel):
 
         self._beginRemoveLinks(links)
         for src, outlet, dst, inlet in links:
-            self._config_graph.remove_link(
+            self._session.remove_link(
                 self._mapToSource(src), self._mapToSource(dst), cast(str, inlet)
             )
         self._endRemoveLinks()
@@ -377,15 +388,15 @@ class ScriptView(QWidget):
     def __init__(self, session: EagerExecutionSession, parent:QWidget|None=None):
         super().__init__(parent=parent)
         self._session = session
-        self._session.script.listen(lambda event: self._script_changed.emit(event['new']))
-        self._script_changed.connect(self.on_script_changed)
+        self._session.script_changed.connect(lambda new_script: self._script_changed.emit(new_script))
+        self._script_changed.connect(lambda new_script: self.on_script_changed(new_script))
 
         self._editor_widget = ScriptEditAdvanced(parent=self)
         self._editor_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._editor_widget.setPlainText(self._session.script.get())
+        self._editor_widget.setPlainText(self._session.get_script())
         self._editor_widget.textChanged.connect(self.on_editor_text_changed)
 
-        self._session.script_status.listen(lambda event: self._status_changed.emit(event['new']))
+        self._session.script_status_changed.connect(lambda new_status: self._status_changed.emit(new_status))
         self._status_changed.connect(self.on_script_status_changed)
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -421,15 +432,15 @@ class ScriptView(QWidget):
                 self.statusbar.showMessage(f"{failure.reason}")
 
     def on_editor_text_changed(self):
-        if self._session.script.get() == self._editor_widget.toPlainText():
+        if self._session.get_script() == self._editor_widget.toPlainText():
             return
-        self._session.script.set(self._editor_widget.toPlainText())
+        self._session.set_script(self._editor_widget.toPlainText())
 
-    def on_script_changed(self, new_script):
-        if self._editor_widget.toPlainText() == new_script:
+    def on_script_changed(self, new_script:str):
+        if self._editor_widget.toPlainText() == self._session.get_script():
             return
         self._editor_widget.blockSignals(True)
-        self._editor_widget.setPlainText(new_script)
+        self._editor_widget.setPlainText(self._session.get_script())
         self._editor_widget.blockSignals(False)
 
 
@@ -522,7 +533,7 @@ class EngineView(QWidget):
             if node_name is not None
             else None
         )
-        self._session.current_node.set(node_id)
+        self._session.set_current_node(node_id)
 
     def open_new_node_dialog(self, scene_pos: QPointF, source: object) -> None:
         session = self._session
@@ -562,11 +573,14 @@ class MainWindow(AbstractFramelessDocumentWindow[EagerExecutionSession],):
             else:
                 data = json.loads(content.decode("utf-8"))
                 session = EagerExecutionSession.fromdict(data)
-            def mark_modified(change):
+            def mark_modified():
                 print("mark modified")
                 self.documentChanged.emit(session)
-            session.script.listen(mark_modified)
-            session.graph.listen(mark_modified)
+            session.script_changed.connect(lambda _: mark_modified()) # todo: threadsafety
+            session.nodes_changed.connect(lambda _: mark_modified())
+            session.links_changed.connect(lambda _: mark_modified())
+            session.attribute_changed.connect(lambda _: mark_modified())
+            session.script_changed.connect(lambda _: mark_modified())
             return session
 
         def createDocumentView(self, document: EagerExecutionSession) -> EngineView:
@@ -587,7 +601,6 @@ class MainWindow(AbstractFramelessDocumentWindow[EagerExecutionSession],):
             view.deleteLater()
 
 
-        
 if __name__ == "__main__":
     from qtpy.QtWidgets import QApplication, QWidget
     from qasync import QEventLoop

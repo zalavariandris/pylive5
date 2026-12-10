@@ -897,8 +897,10 @@ class DirectionalGraphView5(QFrame):
         for inlet in model.inlets(node):
             if not self._inletHidden(node, inlet):
                 links.update(model.inLinks(node, inlet))
+
         for outlet in model.outlets(node):
             links.update(model.outLinks(node, outlet))
+            
         for link in links:
             rect = rect.united(self._linkSceneRect(link))
 

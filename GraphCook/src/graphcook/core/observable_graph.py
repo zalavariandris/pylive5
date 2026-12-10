@@ -72,7 +72,7 @@ class ObservableGraph(Graph[NodeKeyT, AttributesT]):
 
     def remove_node(self, node: NodeKeyT) -> None:
         attributes = self.attributes(node)
-        removed_links = set(self.in_links(node)).union(self.out_links(node))
+        removed_links = set(self.links(node))
         change = GraphChange[NodeKeyT, AttributesT](
             nodes=MappingChanges(kind="map", removed={node: attributes}),
             links=SetChanges(kind="set", removed=removed_links)

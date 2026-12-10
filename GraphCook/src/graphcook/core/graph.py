@@ -36,34 +36,30 @@ class Link(Generic[NodeKeyT], NamedTuple):
 
 class GraphProtocol(Protocol[NodeKeyT, AttributesT_co]):
     def nodes(self) -> Iterable[NodeKeyT]: ...
+    def links(self, node: NodeKeyT | None = None) -> Iterable[Link[NodeKeyT]]: ...
     def attributes(self, node: NodeKeyT) -> AttributesT_co: ...
-    def in_links(self, node: NodeKeyT) -> Iterable[Link[NodeKeyT]]: ...
-    def out_links(self, node: NodeKeyT) -> Iterable[Link[NodeKeyT]]: ...
-    def links(self) -> Iterable[Link[NodeKeyT]]: ...
-
 
 
 def ancestors(graph: GraphProtocol[NodeKeyT, AttributesT], node: NodeKeyT) -> set[NodeKeyT]:
     if node not in graph.nodes():
         raise ValueError("Node is not in graph")
-    found, pending = set(), [link.source for link in graph.in_links(node)]
+    found, pending = set(), [link.source for link in graph.links(node) if link.target == node]
     while pending:
         current = pending.pop()
         if current not in found:
             found.add(current)
-            pending.extend(link.source for link in graph.in_links(current))
+            pending.extend(link.source for link in graph.links(current) if link.target == current)
     return found
-
 
 def descendants(graph: GraphProtocol[NodeKeyT, AttributesT], node: NodeKeyT) -> set[NodeKeyT]:
     if node not in graph.nodes():
         raise ValueError("Node is not in graph")
-    found, pending = set(), [link.target for link in graph.out_links(node)]
+    found, pending = set(), [link.target for link in graph.links(node) if link.source == node]
     while pending:
         current = pending.pop()
         if current not in found:
             found.add(current)
-            pending.extend(link.target for link in graph.out_links(current))
+            pending.extend(link.target for link in graph.links(current) if link.source == current)
     return found
 
 def topological_sort(graph: GraphProtocol[NodeKeyT, AttributesT], *roots: NodeKeyT) -> tuple[NodeKeyT, ...]:
@@ -83,8 +79,9 @@ def topological_sort(graph: GraphProtocol[NodeKeyT, AttributesT], *roots: NodeKe
         if node in visited:
             return
         active.add(node)
-        for link in graph.in_links(node):
-            visit(link.source)
+        for link in graph.links(node):
+            if link.target == node:
+                visit(link.source)
         active.remove(node)
         visited.add(node)
         order.append(node)
@@ -128,19 +125,23 @@ class Graph(Generic[NodeKeyT, AttributesT]):
         """Return a live, shallow read-only view of the node's attributes."""
         return cast(AttributesT, MappingProxyType(self._nodes[node]))
 
-    def out_links(self, node: NodeKeyT) -> Iterable[Link[NodeKeyT]]:
-        for dst, inlets in self._outputs[node].items():
-            for inlet in inlets:
-                yield Link(node, dst, inlet)
+    def links(self, node: NodeKeyT|None = None) -> Iterable[Link[NodeKeyT]]:
+        if node is None:
+            # return all links
+            for dst, inlets in self._inputs.items():
+                for inlet, src in inlets.items():
+                    yield Link(src, dst, inlet)
+        else:
+            # return all links connected to the specified node
+            for inlet, src in self._inputs[node].items():
+                yield Link(src, node, inlet)
 
-    def in_links(self, node: NodeKeyT) -> Iterable[Link[NodeKeyT]]:
-        for inlet, src in self._inputs[node].items():
-            yield Link(src, node, inlet)
+            for dst, inlets in self._outputs[node].items():
+                if dst == node:
+                    continue  # Self-links were already yielded above.
+                for inlet in inlets:
+                    yield Link(node, dst, inlet)
 
-    def links(self) -> Iterable[Link[NodeKeyT]]:
-        for dst, inlets in self._inputs.items():
-            for inlet, src in inlets.items():
-                yield Link(src, dst, inlet)
 
     # mutate
     def add_node(self, node: NodeKeyT, attributes: AttributesT) -> None:
@@ -158,10 +159,7 @@ class Graph(Generic[NodeKeyT, AttributesT]):
         if node not in self._nodes:
             raise KeyError(node)
 
-        for link in list(self.in_links(node)):
-            self.__remove_link(link.source, link.target, link.inlet)
-
-        for link in list(self.out_links(node)):
+        for link in list(self.links(node)):
             self.__remove_link(link.source, link.target, link.inlet)
 
         del self._inputs[node]
