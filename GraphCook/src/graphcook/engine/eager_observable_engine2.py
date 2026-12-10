@@ -64,7 +64,7 @@ class OperatorSignature:
     @staticmethod
     def from_func(func: Callable[..., Any], revision: int) -> "OperatorSignature":
         from inspect import signature
-        sig = signature(func, eval_str=True)
+        sig = signature(func, eval_str=False)
         inlets = {
             name: InletSignature(
                 annotation=param.annotation, 
