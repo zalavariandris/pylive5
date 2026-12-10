@@ -101,7 +101,7 @@ from qdageditor5.models.abstract_dag_model import (
 from unique_names_generator import get_random_name
 
 # Setup threading
-# threading.excepthook = lambda args: print("THREAD DIED:", args.exc_type.__name__, args.exc_value)
+
 
 from types import TracebackType
 
@@ -114,6 +114,7 @@ def _die_on_unhandled_exception(
     sys.stderr.flush()
     os._exit(1)
 threading.excepthook = _die_on_unhandled_exception
+# threading.excepthook = lambda args: print("THREAD DIED:", args.exc_type.__name__, args.exc_value)
 sys.excepthook = _die_on_unhandled_exception
 
 
@@ -121,13 +122,15 @@ sys.excepthook = _die_on_unhandled_exception
 # Models #
 ##########
 class OperatorCatalogModel(QAbstractListModel):
+    # Qt delivers worker notifications on the receiver's GUI thread without polling.
     _catalog_changed = Signal()
 
     def __init__(self, session: EagerExecutionSession, parent:QWidget|None=None):
         super().__init__(parent=parent)
         self._session = session
 
-        session.operators_change.connect(lambda event: self._catalog_changed.emit())
+        session.events.operators_changed.connect(
+            lambda added, removed, updated: self._catalog_changed.emit())
         self._catalog_changed.connect(self._reset)
 
         self._operator_indexes: list[OperatorHandle] = [handle for handle in self._session.operators()]
@@ -162,7 +165,7 @@ class SessionGraphModel(AbstractDAGModel):
     def __init__(self, session: EagerExecutionSession, parent=None):
         super().__init__(parent)
         self._session = session
-        self._session.node_status_changed.connect(
+        self._session.events.node_status_changed.connect(
             lambda nodes: self.node_status_changed.emit(nodes))
         self.node_status_changed.connect(self._on_node_statuses_changed)
 
@@ -181,7 +184,7 @@ class SessionGraphModel(AbstractDAGModel):
             link.inlet,
         )
 
-    def _on_node_statuses_changed(self, changed: list[NodeId]):
+    def _on_node_statuses_changed(self, changed: frozenset[NodeId]) -> None:
         self.nodesDataChanged.emit(
             [self._mapFromSource(node_id) for node_id in changed], 
             [1], 
@@ -358,14 +361,6 @@ class SessionGraphModel(AbstractDAGModel):
             return False
 
         node_id = self._mapToSource(node)
-        # node_inputs = self._session.attributes(node_id)
-        # operator_handle = self._session.operator_of(node_id)
-        # previous_inlets = tuple(self.inlets(node))
-
-        # if value is self.EMPTY:
-        #     node_inputs.pop(inlet, None)
-        # else:
-        #     node_inputs[inlet] = value
 
         if value is self.EMPTY:
             self._session.unset_attribute(node_id, inlet)
@@ -375,13 +370,7 @@ class SessionGraphModel(AbstractDAGModel):
                 node_id,
                 inlet, 
                 value
-                # _NodeConfig(
-                #     __operator__=operator_handle, 
-                #     kwargs=node_inputs
-                # ),
             )
-        # if tuple(self.inlets(node)) != previous_inlets:
-        #     self.inletsReset.emit(node)
 
         self.inletDataChanged.emit(node, (inlet,), [])
         return True
@@ -433,18 +422,21 @@ class SessionGraphModel(AbstractDAGModel):
 class ScriptView(QWidget):
     _status_changed = Signal(object)
     _script_changed = Signal(str)
+
     def __init__(self, session: EagerExecutionSession, parent:QWidget|None=None):
         super().__init__(parent=parent)
         self._session = session
-        self._session.script_changed.connect(lambda new_script: self._script_changed.emit(new_script))
-        self._script_changed.connect(lambda new_script: self.on_script_changed(new_script))
+        self._session.events.script_changed.connect(
+            lambda script: self._script_changed.emit(script))
+        self._script_changed.connect(self.on_script_changed)
 
         self._editor_widget = ScriptEditAdvanced(parent=self)
         self._editor_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._editor_widget.setPlainText(self._session.get_script())
         self._editor_widget.textChanged.connect(self.on_editor_text_changed)
 
-        self._session.script_status_changed.connect(lambda new_status: self._status_changed.emit(new_status))
+        self._session.events.script_status_changed.connect(
+            lambda status: self._status_changed.emit(status))
         self._status_changed.connect(self.on_script_status_changed)
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -621,14 +613,14 @@ class MainWindow(AbstractFramelessDocumentWindow[EagerExecutionSession],):
             else:
                 data = json.loads(content.decode("utf-8"))
                 session = EagerExecutionSession.fromdict(data)
-            def mark_modified():
+            def mark_modified() -> None:
                 print("mark modified")
                 self.documentChanged.emit(session)
-            session.script_changed.connect(lambda _: mark_modified()) # todo: threadsafety
-            session.nodes_changed.connect(lambda _: mark_modified())
-            session.links_changed.connect(lambda _: mark_modified())
-            session.attribute_changed.connect(lambda _: mark_modified())
-            session.script_changed.connect(lambda _: mark_modified())
+            # documentChanged is itself a Qt signal and relays to GUI receivers.
+            session.events.script_changed.connect(mark_modified)
+            session.events.nodes_changed.connect(mark_modified)
+            session.events.links_changed.connect(mark_modified)
+            session.events.attributes_changed.connect(mark_modified)
             return session
 
         def createDocumentView(self, document: EagerExecutionSession) -> EngineView:

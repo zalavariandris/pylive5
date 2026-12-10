@@ -3,7 +3,9 @@ import time
 from typing import Callable, Generic, Iterable, Self, TypedDict, Any, cast
 from threading import Event, Thread, Lock
 import inspect
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+
+from psygnal import Signal, SignalGroup
 
 from ..core.graph import Graph, Link, descendants, topological_sort
 from ..core.changes import (
@@ -221,26 +223,41 @@ def deserialize_graph(serialized: dict[str, Any]) -> Graph[NodeId, _NodeConfig]:
 from ..core.graph import GraphProtocol
 
 
-import psygnal
+class SessionEvents(SignalGroup):
+    """Post-change notifications for one session.
 
-# todo: use the psygnal built in Change Info for with type information
-@dataclass(frozen=True)
-class PsyMappingEvent:
-    adding:    set[Any] = field(default_factory=set)
-    added:     set[Any] = field(default_factory=set)
-    removing: set[Any] =  field(default_factory=set)
-    removed:   set[Any] = field(default_factory=set)
-    updating:  set[Any] = field(default_factory=set)
-    updated:   set[Any] = field(default_factory=set)
+    Collection arguments are immutable snapshots of affected IDs: NodeId for
+    nodes, attributes and statuses; Link for links; OperatorHandle for operators.
+    Callbacks run in the emitting thread by default. The Qt editor relays these
+    notifications through Qt signals to deliver them on the GUI thread.
+    """
 
-@dataclass(frozen=True)
-class PsySetEvent:
-    adding:    set[Any] = field(default_factory=set)
-    added:     set[Any] = field(default_factory=set)
-    removing: set[Any] =  field(default_factory=set)
-    removed:   set[Any] = field(default_factory=set)
+    script_changed = Signal(str)
+    script_status_changed = Signal(object)
+    current_node_changed = Signal()
 
+    nodes_changed = Signal(frozenset, frozenset)  # added, removed
+    links_changed = Signal(frozenset, frozenset)  # added, removed
 
+    operators_changed = Signal(
+        frozenset, frozenset, frozenset
+    )  # added, removed, updated
+
+    attributes_changed = Signal(frozenset)  # affected node IDs
+
+    node_status_changed = Signal(frozenset)  # affected node IDs
+
+from typing import Set
+
+LiteralValue = str | int | float | bool | None
+
+@dataclass(eq=False)
+class Node:
+    id: NodeId
+    operator: OperatorHandle
+    attributes: dict[str, LiteralValue | 'Node']
+
+import networkx as nx
 class EagerExecutionSession(Thread):
     """ Eager Execution Session """
     def __init__(self, 
@@ -248,42 +265,35 @@ class EagerExecutionSession(Thread):
         graph:Graph[NodeId, _NodeConfig]|None=None
     )->None:
         super().__init__(daemon=True)
-
+        self.events = SessionEvents(self)
         self._stop_event = Event()
+
         # config
         self._script: ObservableValue[str] = ObservableValue(script)
-        self._script.listen(lambda change: self.script_changed.emit(change['new']))
+        self._script.listen(lambda change: self.events.script_changed.emit(change['new']))
+
+        self._dag:Set[Node] = dict()
+        self._deps = nx.MultiDiGraph()
+
         self._graph: ObservableGraph[NodeId, _NodeConfig] = ObservableGraph(graph)
         self._graph.listen(lambda change: self._on_graph_changed(change))
+
         self._current_node: ObservableValue[NodeId | None] = ObservableValue(None)
+        self._current_node.listen(lambda change: self.events.current_node_changed.emit())
 
         self._lock = Lock()
 
         # self.current_node.listen(lambda change: -> if current_node is _dirty, trigger execution)
         # execution state
         self._script_status: ObservableValue[NodeStatus] = ObservableValue(DirtyStatus())
-        self._script_status.listen(lambda change: self.script_status_changed.emit(change['new']))
+        self._script_status.listen(lambda change: self.events.script_status_changed.emit(change['new']))
+
         self._operator_catalog: ObservableDict[OperatorHandle, OperatorSignature] = ObservableDict()
-        self._operator_catalog.listen(lambda change: self.operators_change.emit(
-            PsyMappingEvent(
-                # adding=set(change.get('adding', {}).keys()),
-                added=set(change.get('added', {}).keys()),
-                # removing=set(change.get('removing', {}).keys()),
-                removed=set(change.get('removed', {}).keys()),
-                # updating=set(change.get('updating', {}).keys()),
-                updated=set(change.get('updated', {}).keys())
-            )
-        ))
+        self._operator_catalog.listen(self._on_operators_changed)
         self._statuses: ObservableDict[NodeId, NodeStatus] = ObservableDict()
-        self._statuses.listen(lambda change:
-            self.node_status_changed.emit(
-                set(change.get('added', {}).keys()) |
-                set(change.get('removed', {}).keys()) |
-                set(change.get('updated', {}).keys())
-            ))
+        self._statuses.listen(self._on_statuses_changed)
         self._node_cache = MemoryCache[NodeId]()
         
-
         # execution control
         # invalidator
         self._script_dirty: bool = True
@@ -297,32 +307,89 @@ class EagerExecutionSession(Thread):
             OPERATOR_ATTRIBUTE
         )
 
-    def _on_graph_changed(self, change: dict[str, Any]) -> None:
-        self.nodes_changed.emit(
-            PsySetEvent(
-                added=set(change.get('added', {}).keys()),
-                removed=set(change.get('removed', {}).keys())
-            )
-        )
-        self.links_changed.emit(
-            PsySetEvent(
-                added=set(change.get('added', {}).keys()),
-                removed=set(change.get('removed', {}).keys())
-            )
-        )
+    """ serialization """
+    def asdict(self) -> dict:
+        return {
+            "script": self._script.get(),
+            "graph": serialize_graph(self._graph)
+        }
 
+    @classmethod
+    def fromdict(cls, data: dict) -> Self:
+        assert 'script' in data and 'graph' in data
+        script = data['script']
+        graph = deserialize_graph(data['graph'])
+        return cls(script=script, graph=graph)
+
+
+    """ Hooks """
+    def _on_graph_changed(
+        self,
+        change: GraphChange[NodeId, _NodeConfig],
+    ) -> None:
+        node_changes = change.get("nodes")
+        if node_changes is not None:
+            added = frozenset(node_changes.get("added", {}))
+            removed = frozenset(node_changes.get("removed", {}))
+            updated = frozenset(node_changes.get("updated", {}))
+
+            if added or removed:
+                self.events.nodes_changed.emit(added, removed)
+
+            if updated:
+                self.events.attributes_changed.emit(updated)
+
+        link_changes = change.get("links")
+        if link_changes is not None:
+            added_links = frozenset(link_changes.get("added", ()))
+            removed_links = frozenset(link_changes.get("removed", ()))
+
+            if added_links or removed_links:
+                self.events.links_changed.emit(added_links, removed_links)
+
+    def _on_operators_changed(
+        self,
+        change: MappingChanges[OperatorHandle, OperatorSignature, ValueChange[OperatorSignature]],
+    ) -> None:
+        added = frozenset(change.get("added", {}))
+        removed = frozenset(change.get("removed", {}))
+        updated = frozenset(change.get("updated", {}))
+        if added or removed or updated:
+            self.events.operators_changed.emit(added, removed, updated)
+
+    def _on_statuses_changed(
+        self,
+        change: MappingChanges[NodeId, NodeStatus, ValueChange[NodeStatus]],
+    ) -> None:
+        nodes = (
+            frozenset(change.get("added", {}))
+            | frozenset(change.get("removed", {}))
+            | frozenset(change.get("updated", {}))
+        )
+        if nodes:
+            self.events.node_status_changed.emit(nodes)
+
+    """ Script
+        stores the current script and its status
+    """
     def get_script(self) -> str:
         return self._script.get()
 
     def set_script(self, new_script: str) -> None:
         self._script.set(new_script)
 
-    script_changed = psygnal.Signal(str)
-
     def get_script_status(self) -> NodeStatus:
         return self._script_status.get()
 
-    script_status_changed = psygnal.Signal(object)
+    """ Operators
+        stores the available operators and their signatures
+    """
+    def operators(self) -> Iterable[OperatorHandle]:
+        return tuple(self._operator_catalog.keys())
+
+    def operator_signature(self, op: OperatorHandle) -> OperatorSignature | None:
+        return self._operator_catalog.get(op)
+
 
     """ Graph
         stores the dependency between nodes in the graph
@@ -332,30 +399,22 @@ class EagerExecutionSession(Thread):
 
     def add_node(self, node: NodeId, operator: OperatorHandle|None=None) -> None:
         self._graph.add_node(
-            node, _NodeConfig(__operator__= operator, kwargs={})
+            node, 
+            _NodeConfig(
+                __operator__= operator, 
+                kwargs={
+
+                }
+            )
         )
 
     def remove_node(self, node: NodeId) -> None:
         self._graph.remove_node(node)
 
-    nodes_changed = psygnal.Signal(PsySetEvent)
-
     def links(self, node: NodeId|None = None) -> Iterable[Link[NodeId]]:
         return self._graph.links(node)
 
-    def can_add_link(
-        self, source: NodeId, target: NodeId, inlet: str
-    ) -> bool:
-        nodes = self._graph.nodes()
-        if source not in nodes or target not in nodes:
-            return False
-
-        return not any(
-            link.target == target and link.inlet == inlet
-            for link in self._graph.links(target)
-        )
-
-    def can_link(self, src, dst, inlet):
+    def can_add_link(self, src, dst, inlet):
         try:
             self._graph._validate_add_link(src, dst, inlet)
             return True
@@ -367,8 +426,6 @@ class EagerExecutionSession(Thread):
     
     def remove_link(self, src, dst, inlet):
         self._graph.remove_link(src, dst, inlet)
-
-    links_changed = psygnal.Signal(PsySetEvent)
 
     """ Attributes
         stores the arguments for each node's operator
@@ -401,24 +458,10 @@ class EagerExecutionSession(Thread):
             del attributes["kwargs"][key]
         self._graph.set_attributes(node, attributes)
 
-    # note: MappingEvent contains updates for specific nodes
-    attribute_changed = psygnal.Signal(PsyMappingEvent)
-
     # note: operator dont change during runtime
     def operator_of(self, node: NodeId) -> OperatorHandle | None:
         attributes: _NodeConfig = self._graph.attributes(node)
         return attributes.get('__operator__')
-
-    """ Operators
-        stores the available operators and their signatures
-    """
-    def operators(self) -> Iterable[OperatorHandle]:
-        return tuple(self._operator_catalog.keys())
-
-    def operator_signature(self, op: OperatorHandle) -> OperatorSignature | None:
-        return self._operator_catalog.get(op)
-
-    operators_change = psygnal.Signal(PsyMappingEvent)
 
     """ execute """
     def current_node(self)->NodeId | None:
@@ -426,8 +469,6 @@ class EagerExecutionSession(Thread):
 
     def set_current_node(self, node: NodeId | None) -> None:
         self._current_node.set(node)
-
-    current_node_changed = psygnal.Signal()
 
     def _invalidate_nodes(self, *nodes: NodeId):
         # invalidate nodes and their descendants.
@@ -439,11 +480,15 @@ class EagerExecutionSession(Thread):
                 for nid in nodes
             ]
         )
-        self._statuses.update({nid: DirtyStatus() for nid in downstream_nodes})
+        self._statuses.update({
+            node_id: DirtyStatus() 
+            for node_id in downstream_nodes
+        })
         for nid in downstream_nodes:
             self._node_cache.remove(nid)
 
     def run(self)->None:
+        """ runs on the background thread and executes operators as needed """
         delay = 0.0
         cooldown = 1/60
         operators_cache: dict[OperatorHandle, Callable] = {}
@@ -606,19 +651,3 @@ class EagerExecutionSession(Thread):
 
     def node_status(self, node: NodeId) -> NodeStatus:
         return self._statuses.get(node, DirtyStatus())
-
-    node_status_changed = psygnal.Signal(PsyMappingEvent)
-
-    """ serialization """
-    def asdict(self) -> dict:
-        return {
-            "script": self._script.get(),
-            "graph": serialize_graph(self._graph)
-        }
-
-    @classmethod
-    def fromdict(cls, data: dict) -> Self:
-        assert 'script' in data and 'graph' in data
-        script = data['script']
-        graph = deserialize_graph(data['graph'])
-        return cls(script=script, graph=graph)
