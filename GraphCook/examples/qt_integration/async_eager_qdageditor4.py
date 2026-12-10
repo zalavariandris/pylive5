@@ -1,3 +1,27 @@
+"""TODO
+
+[P1] An older evaluation can overwrite a newer input edit.
+In [eager_observable_engine2.py (line 516)](/C:/Users/and/Documents/GitHub/pylive5/GraphCook/src/graphcook/engine/eager_observable_engine2.py:516), execution writes directly into the shared cache and later publishes statuses without checking whether the graph changed. I changed an input from 1 to 2 during execution; the final input was 2, but the cache and successful result remained 1, with no rerun. Track a revision and discard outdated results before publishing or caching them.
+
+[P1] Some ordinary execution errors terminate the entire editor.
+Signature construction at [engine:456 (line 456)](/C:/Users/and/Documents/GitHub/pylive5/GraphCook/src/graphcook/engine/eager_observable_engine2.py:456) sits outside the script’s exception handler. Graph execution also catches only NodeExecutionError, so cycle detection’s ValueError escapes. I reproduced both worker failures. The integration’s [thread exception hook:75 (line 75)](/C:/Users/and/Documents/GitHub/pylive5/GraphCook/examples/qt_integration/async_eager_qdageditor4.py:75) then calls os._exit(1), bypassing document saving. Convert these failures into statuses instead.
+
+[P2] A rejected connection leaves the graph model stuck.
+[async_eager_qdageditor4.py (line 303)](/C:/Users/and/Documents/GitHub/pylive5/GraphCook/examples/qt_integration/async_eager_qdageditor4.py:303) begins the model notification before the engine validates the link. Connecting to an occupied inlet raises, leaving _message_queue populated. My next valid connection failed with “Message queue should be empty.” Validate before beginning the notification.
+
+[P2] Restoring a deleted operator does not recover its failed nodes.
+[engine:464 (line 464)](/C:/Users/and/Documents/GitHub/pylive5/GraphCook/src/graphcook/engine/eager_observable_engine2.py:464) computes new_operator_keys, but invalidation considers only updated and removed operators. Removing f and then restoring it left its selected node permanently failed despite f appearing in the catalog. Include newly added handles when finding affected nodes.
+
+[P2] Public graph notifications contain empty changes.
+[_on_graph_changed:300 (line 300)](/C:/Users/and/Documents/GitHub/pylive5/GraphCook/src/graphcook/engine/eager_observable_engine2.py:300) reads top-level added and removed, but GraphChange nests them under nodes and links. Node/link additions produced empty events; attribute changes produced no attribute_changed event. Extract each nested payload and emit the corresponding signal only when applicable.
+
+[P2] Operator signature changes don’t notify the inspector about changed inlets.
+[SessionGraphModel:124 (line 124)](/C:/Users/and/Documents/GitHub/pylive5/GraphCook/examples/qt_integration/async_eager_qdageditor4.py:124) subscribes only to status changes. Adding a parameter changed model.inlets(node), but emitted no inletsReset. The inspector can therefore retain outdated fields. Forward operators_change through Qt and reset inlets for affected nodes.
+
+[P2] Displaying an inlet without an explicit value raises KeyError.
+[inletData:234 (line 234)](/C:/Users/and/Documents/GitHub/pylive5/GraphCook/examples/qt_integration/async_eager_qdageditor4.py:234) unconditionally reads the node’s kwargs for DisplayRole. Declared parameters—including those with defaults—need not exist there. I reproduced KeyError('x') for a defaulted parameter. Handle absent values explicitly, as the EditRole branch already attempts to do.
+"""
+
 from typing import Callable, Iterable, Self, TypedDict, Any, cast
 
 import traceback
@@ -72,11 +96,19 @@ from unique_names_generator import get_random_name
 
 # Setup threading
 # threading.excepthook = lambda args: print("THREAD DIED:", args.exc_type.__name__, args.exc_value)
-def _die_on_thread_exception(args: threading.ExceptHookArgs) -> None:
-    traceback.print_exception(args.exc_type, args.exc_value, args.exc_traceback)
+
+from types import TracebackType
+
+def _die_on_unhandled_exception(
+    exc_type: type[BaseException],
+    exc_value: BaseException,
+    exc_traceback: TracebackType | None,
+) -> None:
+    traceback.print_exception(exc_type, exc_value, exc_traceback)
     sys.stderr.flush()
     os._exit(1)
-threading.excepthook = _die_on_thread_exception
+threading.excepthook = _die_on_unhandled_exception
+sys.excepthook = _die_on_unhandled_exception
 
 
 ##########
@@ -297,12 +329,15 @@ class SessionGraphModel(AbstractDAGModel):
 
     def addLink(
         self, source: NodeName, outlet: OutletName, target: NodeName, inlet: InletName,
-    ) -> None:
+    ) -> bool:
         source_id = self._mapToSource(source)
         target_id = self._mapToSource(target)
+        if not self._session.can_add_link(source_id, target_id, str(inlet)):
+            return False
         self._beginAddLinks([(source, outlet, target, inlet)])
         self._session.add_link(source_id, target_id, str(inlet))
         self._endAddLinks()
+        return True
 
     # UPDATE
     def setInletData(self, node: NodeName, inlet: InletName, value: Any, role:int=Qt.ItemDataRole.EditRole) -> bool:

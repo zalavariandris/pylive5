@@ -343,8 +343,27 @@ class EagerExecutionSession(Thread):
     def links(self, node: NodeId|None = None) -> Iterable[Link[NodeId]]:
         return self._graph.links(node)
 
+    def can_add_link(
+        self, source: NodeId, target: NodeId, inlet: str
+    ) -> bool:
+        nodes = self._graph.nodes()
+        if source not in nodes or target not in nodes:
+            return False
+
+        return not any(
+            link.target == target and link.inlet == inlet
+            for link in self._graph.links(target)
+        )
+
+    def can_link(self, src, dst, inlet):
+        try:
+            self._graph._validate_add_link(src, dst, inlet)
+            return True
+        except Exception:
+            return False
+
     def add_link(self, src, dst, inlet):
-            self._graph.add_link(src, dst, inlet)
+        self._graph.add_link(src, dst, inlet)
     
     def remove_link(self, src, dst, inlet):
         self._graph.remove_link(src, dst, inlet)
