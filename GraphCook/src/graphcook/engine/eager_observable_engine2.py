@@ -6,8 +6,10 @@ from threading import Event, Thread, Lock
 import inspect
 from dataclasses import dataclass
 
+from myutils.relations import ManyToOneRelation
 import networkx as nx
 from psygnal import Signal, SignalGroup
+from pygraphrt.relations import ManyToOneRelation
 
 from ..core.graph import GraphProtocol, Link
 from ..core.changes import (
@@ -303,7 +305,12 @@ class EagerExecutionSession(Thread):
         # Document state
         self._script: str = script
         self._graph: GraphSpec = nx.MultiDiGraph() if graph is None else nx.MultiDiGraph(graph)
-
+        self._operators_index: ManyToOneRelation[NodeId, OperatorHandle] = ManyToOneRelation()
+        # init operator_index
+        for node, node_data in self._graph.nodes(data=True):
+            if operator := node_data.get("__operator__"):
+                self._operators_index.set(node, operator)
+        
         # Execution state
         self._script_status: NodeStatus = DirtyStatus()
         self._operator_catalog: ObservableDict[OperatorHandle, OperatorSignature] = ObservableDict()
@@ -385,6 +392,8 @@ class EagerExecutionSession(Thread):
         if node in self._graph:
             raise ValueError(f"Node already exists: {node!r}")
         self._graph.add_node(node, __operator__=operator, kwargs={})
+        if operator is not None:
+            self._operators_index.add(node, operator)
         self._invalidate_nodes(node)
         self.events.nodes_changed.emit(frozenset({node}), frozenset())
 
@@ -394,6 +403,9 @@ class EagerExecutionSession(Thread):
             link.target for link in removed_links
             if link.source == node and link.target != node
         }
+        
+        if op:=self._graph.nodes[node].get("__operator__"):
+            self._operators_index.delete(node, op)
         self._graph.remove_node(node)
         self._statuses.pop(node, None)
         self._executor.cache.remove(node)
@@ -483,6 +495,7 @@ class EagerExecutionSession(Thread):
         return attributes.get('__operator__')
 
     def nodes_using(self, operator: OperatorHandle) -> set[NodeId]:
+        return self._operators_index.children_of(operator)
         return {
             node_id
             for node_id, node_data in self._graph.nodes(data=True)
@@ -597,6 +610,8 @@ class EagerExecutionSession(Thread):
                     # include descendants as well
                     for node_id in list(nodes_with_changed_operators):
                         nodes_with_changed_operators.update(nx.descendants(self._graph, node_id))
+
+                    print("Nodes with changed operators:", nodes_with_changed_operators)
 
                     # invalidate the nodes
                     self._invalidate_nodes(*nodes_with_changed_operators)
