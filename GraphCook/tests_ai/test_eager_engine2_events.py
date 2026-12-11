@@ -88,7 +88,7 @@ def test_invalidation_publishes_statuses_after_clearing_cached_results() -> None
     session.add_node(first)
     session.add_node(second)
     session.add_link(first, second, "value")
-    session._statuses.update({first: SucceededStatus(1), second: SucceededStatus(2)})
+    session._node_statuse.update({first: SucceededStatus(1), second: SucceededStatus(2)})
     session._node_cache.save(first, 1)
     session._node_cache.save(second, 2)
     changes: list[frozenset[NodeId]] = []
@@ -168,7 +168,7 @@ def test_stopping_worker_does_not_disable_edit_invalidation() -> None:
     session = EagerExecutionSession()
     node = NodeId("node")
     session.add_node(node)
-    session._statuses[node] = SucceededStatus(1)
+    session._node_statuse[node] = SucceededStatus(1)
     session._node_cache.save(node, 1)
     changes: list[frozenset[NodeId]] = []
     session.events.node_status_changed.connect(changes.append)
@@ -193,7 +193,7 @@ def test_graph_edit_invalidates_dependents_before_notifications(operation: str) 
     if operation == "remove_link":
         session.add_link(source, target, "value")
     for node in session.nodes():
-        session._statuses[node] = SucceededStatus(1)
+        session._node_statuse[node] = SucceededStatus(1)
         session._node_cache.save(node, 1)
 
     notifications: list[str] = []
@@ -234,13 +234,13 @@ def test_remove_node_cleans_state_and_invalidates_only_surviving_dependents() ->
     session.add_link(target, leaf, "value")
     session.set_current_node(removed)
     for node in session.nodes():
-        session._statuses[node] = SucceededStatus(1)
+        session._node_statuse[node] = SucceededStatus(1)
         session._node_cache.save(node, 1)
     notifications: list[str] = []
 
     def observe(event: EmissionInfo) -> None:
         assert removed not in session.nodes()
-        assert removed not in session._statuses
+        assert removed not in session._node_statuse
         assert removed not in session._node_cache
         assert session.current_node() is None
         assert all(session.operator_of(node) == operator for node in session.nodes())
@@ -265,7 +265,7 @@ def test_rejected_link_does_not_invalidate_or_notify() -> None:
     session.add_node(source)
     session.add_node(target)
     session.add_link(source, target, "value")
-    session._statuses[target] = SucceededStatus(1)
+    session._node_statuse[target] = SucceededStatus(1)
     session._node_cache.save(target, 1)
     notifications: list[EmissionInfo] = []
     session.events.all.connect(notifications.append)
@@ -283,7 +283,7 @@ def test_graph_edit_invalidation_does_not_depend_on_public_signals() -> None:
     session = EagerExecutionSession()
     node = NodeId("node")
     session.add_node(node)
-    session._statuses[node] = SucceededStatus(1)
+    session._node_statuse[node] = SucceededStatus(1)
     session._node_cache.save(node, 1)
 
     with session.events.all.blocked():

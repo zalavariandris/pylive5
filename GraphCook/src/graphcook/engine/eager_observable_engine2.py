@@ -277,17 +277,15 @@ class SessionEvents(SignalGroup):
     """
 
     # Document edits: affect persistence and invalidate execution.
-    script_changed = Signal(str)
-    nodes_changed = Signal(frozenset, frozenset)  # added, removed
-    links_changed = Signal(frozenset, frozenset)  # added, removed
+    script_changed = Signal(str) # new script
+    nodes_changed = Signal(frozenset, frozenset) # added, removed
+    links_changed = Signal(frozenset, frozenset) # added, removed
     attributes_changed = Signal(frozenset)  # affected node IDs
 
     # Execution updates: refresh operators, diagnostics, and results.
-    operators_changed = Signal(
-        frozenset, frozenset, frozenset
-    )  # added, removed, updated
-    script_status_changed = Signal(object)
-    node_status_changed = Signal(frozenset)  # affected node IDs
+    operators_changed = Signal(frozenset, frozenset, frozenset) # added, removed, updated
+    script_status_changed = Signal(object) # new status
+    node_status_changed = Signal(frozenset) # affected node IDs
 
     # Selection: controls evaluation/display without modifying the document.
     current_node_changed = Signal()
@@ -314,7 +312,8 @@ class EagerExecutionSession(Thread):
         # Execution state
         self._script_status: NodeStatus = DirtyStatus()
         self._operator_catalog: ObservableDict[OperatorHandle, OperatorSignature] = ObservableDict()
-        self._statuses: dict[NodeId, NodeStatus] = {}
+        
+        self._node_statuse: dict[NodeId, NodeStatus] = {}
         self._executor = EagerExecutor()
         # self._node_cache = MemoryCache[NodeId]()
         self._operators_dirty: set[OperatorHandle] = set()
@@ -407,7 +406,7 @@ class EagerExecutionSession(Thread):
         if op:=self._graph.nodes[node].get("__operator__"):
             self._operators_index.delete(node, op)
         self._graph.remove_node(node)
-        self._statuses.pop(node, None)
+        self._node_statuse.pop(node, None)
         self._executor.cache.remove(node)
         selection_changed = self._current_node == node
         if selection_changed:
@@ -496,11 +495,6 @@ class EagerExecutionSession(Thread):
 
     def nodes_using(self, operator: OperatorHandle) -> set[NodeId]:
         return self._operators_index.children_of(operator)
-        return {
-            node_id
-            for node_id, node_data in self._graph.nodes(data=True)
-            if node_data.get('__operator__') == operator
-        }
 
     """ execute """
     def current_node(self)->NodeId | None:
@@ -527,7 +521,7 @@ class EagerExecutionSession(Thread):
                 for nid in nodes
             ]
         )
-        self._statuses.update({
+        self._node_statuse.update({
             node_id: DirtyStatus() 
             for node_id in downstream_nodes
         })
@@ -619,7 +613,7 @@ class EagerExecutionSession(Thread):
             # EXECUTE GRAPH
             current_node = self._current_node
 
-            is_current_node_dirty =  current_node is not None and isinstance(self._statuses.get(current_node, DirtyStatus()), DirtyStatus)
+            is_current_node_dirty =  current_node is not None and isinstance(self._node_statuse.get(current_node, DirtyStatus()), DirtyStatus)
             if current_node and is_current_node_dirty:
                 print("Execute current node:", current_node)
                 # new_statuses = ->await evaluate upstream un-cached values
@@ -648,7 +642,7 @@ class EagerExecutionSession(Thread):
                     pass
 
                 with self._lock:
-                    self._statuses.update(new_statuses)
+                    self._node_statuse.update(new_statuses)
                     self.events.node_status_changed.emit(frozenset(new_statuses))
 
             # -> wait for cooldown to avoid excessive re-evaluation
@@ -662,7 +656,7 @@ class EagerExecutionSession(Thread):
             self.join()
 
     def node_status(self, node: NodeId) -> NodeStatus:
-        return self._statuses.get(node, DirtyStatus())
+        return self._node_statuse.get(node, DirtyStatus())
 
 
 # signatures = evaluate_script(script_snapshot)
