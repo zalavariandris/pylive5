@@ -1,0 +1,13 @@
+sequenceDiagram
+    participant C as Caller
+    participant S as session: ExecutionSession
+    participant N as _nodes: EventedSet
+    participant D as _deps: MultiDiGraph
+
+    C->>S: create_node(operator)
+    Note over S: Construct a Node
+    S->>N: add(node)
+    N->>S: _handle_nodes_event(event)
+    S->>D: add_nodes_from(added)
+    Note over S: Connect callbacks for the new node
+    S-->>C: return node

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from myutils.relations import ManyToOneRelation
 import networkx as nx
 from psygnal import Signal, SignalGroup
-from pygraphrt.relations import ManyToOneRelation
+from myutils.relations import ManyToOneRelation
 
 from ..core.graph import GraphProtocol, Link
 from ..core.changes import (
@@ -226,7 +226,6 @@ def serialize_graph_spec(graph: GraphSpec) -> dict[str, Any]:
     return serialized
 
 
-
 def deserialize_graph_spec(serialized: dict[str, Any]) -> GraphSpec:
     if not isinstance(serialized, dict):
         raise ValueError("Graph must contain nodes and links")
@@ -313,7 +312,7 @@ class EagerExecutionSession(Thread):
         self._script_status: NodeStatus = DirtyStatus()
         self._operator_catalog: ObservableDict[OperatorHandle, OperatorSignature] = ObservableDict()
         
-        self._node_statuse: dict[NodeId, NodeStatus] = {}
+        self._node_status: dict[NodeId, NodeStatus] = {}
         self._executor = EagerExecutor()
         # self._node_cache = MemoryCache[NodeId]()
         self._operators_dirty: set[OperatorHandle] = set()
@@ -406,7 +405,7 @@ class EagerExecutionSession(Thread):
         if op:=self._graph.nodes[node].get("__operator__"):
             self._operators_index.delete(node, op)
         self._graph.remove_node(node)
-        self._node_statuse.pop(node, None)
+        self._node_status.pop(node, None)
         self._executor.cache.remove(node)
         selection_changed = self._current_node == node
         if selection_changed:
@@ -521,7 +520,7 @@ class EagerExecutionSession(Thread):
                 for nid in nodes
             ]
         )
-        self._node_statuse.update({
+        self._node_status.update({
             node_id: DirtyStatus() 
             for node_id in downstream_nodes
         })
@@ -613,7 +612,7 @@ class EagerExecutionSession(Thread):
             # EXECUTE GRAPH
             current_node = self._current_node
 
-            is_current_node_dirty =  current_node is not None and isinstance(self._node_statuse.get(current_node, DirtyStatus()), DirtyStatus)
+            is_current_node_dirty =  current_node is not None and isinstance(self._node_status.get(current_node, DirtyStatus()), DirtyStatus)
             if current_node and is_current_node_dirty:
                 print("Execute current node:", current_node)
                 # new_statuses = ->await evaluate upstream un-cached values
@@ -642,7 +641,7 @@ class EagerExecutionSession(Thread):
                     pass
 
                 with self._lock:
-                    self._node_statuse.update(new_statuses)
+                    self._node_status.update(new_statuses)
                     self.events.node_status_changed.emit(frozenset(new_statuses))
 
             # -> wait for cooldown to avoid excessive re-evaluation
@@ -656,7 +655,7 @@ class EagerExecutionSession(Thread):
             self.join()
 
     def node_status(self, node: NodeId) -> NodeStatus:
-        return self._node_statuse.get(node, DirtyStatus())
+        return self._node_status.get(node, DirtyStatus())
 
 
 # signatures = evaluate_script(script_snapshot)
