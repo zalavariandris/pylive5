@@ -188,107 +188,6 @@ class EagerGraphExecutorStrategy:
         return {node: memo[node] for node in memo}
 
 
-@dataclass(frozen=True)
-class VideoContext:
-    frames: frozenset[int]
-
-
-type Processor = Callable[[VideoContext], Any]
-type Pipeline = dict[NodeId, Processor]
-
-
-class StagedGraphExecutorStrategy:
-    def __init__(self):
-        self.cache = MemoryCache()
-
-    def execute(
-        self,
-        execution_graph: ExecutionGraphPlan,
-        targets: Iterable[NodeId],
-        *,
-        callback: Callable[[NodeId, NodeStatus], None],
-        ctx: VideoContext,
-    ) -> ExecutionResult:
-
-        targets = tuple(targets)
-        if not targets:
-            return {}
-
-        # Collect required nodes
-        required = set(targets)
-        for target in targets:
-            required.update(nx.ancestors(execution_graph, target))
-
-        graph = execution_graph.subgraph(required)
-        ordered_nodes = tuple(nx.topological_sort(graph))
-
-        # Pipeline and contextual memo
-        pipeline: Pipeline = {}
-        memo: dict[tuple[NodeId, VideoContext], Any] = {}
-
-        def manage(node: NodeId, processor: Processor) -> Processor:
-            """Add execution notifications and memoization."""
-            def managed(ctx: VideoContext) -> Any:
-                key = (node, ctx)
-
-                if key in memo:
-                    return memo[key]
-
-                callback(node, RunningStatus())
-
-                try:
-                    start = time.perf_counter()
-                    result = processor(ctx)
-                    duration = time.perf_counter() - start
-
-                except Exception as exc:
-                    callback(node, FailedStatus(reason=exc))
-
-                    if isinstance(exc, NodeExecutionError):
-                        raise
-
-                    raise NodeExecutionError(node, exc) from exc
-
-                memo[key] = result
-
-                callback(
-                    node,
-                    SucceededStatus(
-                        value=result,
-                        duration_seconds=duration,
-                    ),
-                )
-
-                return result
-
-            return managed
-
-        # Stage 1: Build pipeline
-        for node in ordered_nodes:
-            data = graph.nodes[node]
-            kwargs = dict(data["kwargs"])
-
-            # Connect upstream processors
-            for source, _, inlet in graph.in_edges(node, keys=True):
-                kwargs[inlet] = pipeline[source]
-
-            try:
-                operator = data["__operator__"]
-                processor: Processor = operator(**kwargs)
-
-            except Exception as exc:
-                callback(node, FailedStatus(reason=exc))
-                raise NodeExecutionError(node, exc) from exc
-
-            pipeline[node] = manage(node, processor)
-
-        # Stage 2: Execute pipeline
-        return {
-            target: pipeline[target](ctx)
-            for target in targets
-        }
-
-
 def _prepare_graph(
     graph_spec: nx.MultiDiGraph[NodeId, Any],
     catalog: dict[OperatorHandle, Callable]
@@ -428,6 +327,7 @@ class ExecutionSession(Thread):
 
         # Selection
         self._current_node: NodeId | None = None
+        self._context: int = 1
 
         # Execution control and subscriptions
         self._stop_event = Event()
@@ -444,22 +344,11 @@ class ExecutionSession(Thread):
 
     @classmethod
     def fromdict(cls, data: dict) -> Self:
-        assert 'script' in data and 'graph' in data
-        strategy_name = data.get('strategy')
-        strategy: type[EagerGraphExecutorStrategy] | type[StagedGraphExecutorStrategy] = EagerGraphExecutorStrategy
-        match strategy_name:
-            case "EagerGraphExecutorStrategy":
-                strategy = EagerGraphExecutorStrategy
-            case "StagedGraphExecutorStrategy":
-                strategy = StagedGraphExecutorStrategy
-            case "TwoPassGraphExecutorStrategy":
-                strategy = TwoPassGraphExecutorStrategy
-            case _:
-                print("default to EagerGraphExecutorStrategy")
-                strategy = EagerGraphExecutorStrategy
+        assert 'script' in data 
+        assert 'graph' in data
         script = data['script']
         graph = deserialize_graph_spec(data['graph'])
-        return cls(strategy=strategy, script=script, graph=graph)
+        return cls(strategy=EagerGraphExecutorStrategy, script=script, graph=graph)
 
     """ Script
         stores the current script and its status
@@ -525,8 +414,6 @@ class ExecutionSession(Thread):
 
         self._operator_catalog = dict(new_signatures)
         return added, removed, updated
-
-
 
     """ Graph
         stores the dependency between nodes in the graph
@@ -703,6 +590,18 @@ class ExecutionSession(Thread):
             self._current_node = node
             self._execution_revision += 1
         self.events.current_node_changed.emit()
+
+    def context(self) -> int:
+        with self._lock:
+            return self._context
+
+    def set_context(self, context: int) -> None:
+        with self._lock:
+            if context == self._context:
+                return
+            self._context = context
+            self._execution_revision += 1
+        self.events.context_changed.emit()
 
     def _invalidate_script(self) -> None:
         with self._lock:

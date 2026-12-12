@@ -58,7 +58,6 @@ from graphcook.engine.eager_observable_engine2 import (
     RunningStatus,
     EagerGraphExecutorStrategy
 )
-from myqtx.widgets.timeslider import TimeSlider
 
 from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDict, ValueChange
 
@@ -549,8 +548,7 @@ class EngineView(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         main_layout.addWidget(splitter)
-        self._timeslider = TimeSlider(start_frame=1, end_frame=100)
-        main_layout.addWidget(self._timeslider)
+
 
         self._script_view = ScriptView(session=session)
     
