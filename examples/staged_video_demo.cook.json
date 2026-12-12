@@ -1,6 +1,6 @@
 {
   "strategy": "StagedGraphExecutorStrategy",
-  "script": "from vfxops.io import read_image\nfrom vfxops.file_sequence import FileSequence\n\ndef ReadVideo(path: str):\n    sequence = FileSequence.from_single_frame(path)\n\n    def render(frame: int):\n        image_path = sequence.get_path(frame)\n        return read_image(image_path)\n\n    return render\n        \ndef TimeEcho(source, duration: int = 2):\n    def render(frame: int):\n        images = [\n            source(frame + offset)\n            for offset in range(duration)\n        ]\n        return sum(images) / len(images)\n\n    return render\n        \n__all__ = [\n    \"ReadVideo\"\n]",
+  "script": "from vfxops.io import read_image\nfrom vfxops.merge import merge_over\nfrom vfxops.file_sequence import FileSequence\nfrom pathlib import Path\n\ndef ReadVideo(path: Path):\n    sequence = FileSequence.from_single_frame(path)\n\n    def render(frame: int):\n        image_path = sequence.get_path(frame)\n        return read_image(image_path)\n\n    return render\n        \ndef TimeEcho(source, duration: int = 2):\n    def render(frame: int):\n        images = [\n            source(frame + offset)\n            for offset in range(duration)\n        ]\n        return sum(images) / len(images)\n\n    return render\n    \n    \ndef MergeOver(A, B):\n    def render(frame:int):\n        a = A(frame)\n        b = B(frame)\n        return merge_over(a, b, 0.5)\n    return render\n    \n    \nclass WriteVideo:\n    def __init__(self, source, path:Path=\"\"):\n        self._source = source\n        self._path = path\n        \n    def __call__(self, frame:int):\n        return self._source(frame)\n    \n        \n__all__ = [\n    \"ReadVideo\",\n    \"TimeEcho\",\n    \"MergeOver\",\n    \"WriteVideo\"\n]",
   "graph": {
     "nodes": {
       "Violet Krill": {
@@ -8,8 +8,29 @@
         "kwargs": {
           "path": "assets/SMPTE_Color_Bars_animation/SMPTE_Color_Bars_animation_00000.png"
         }
+      },
+      "Ivory Lion": {
+        "__operator__": "TimeEcho",
+        "kwargs": {
+          "duration": 4
+        }
+      },
+      "Azure Magpie": {
+        "__operator__": "WriteVideo",
+        "kwargs": {}
       }
     },
-    "links": []
+    "links": [
+      {
+        "source": "Violet Krill",
+        "target": "Ivory Lion",
+        "inlet": "source"
+      },
+      {
+        "source": "Ivory Lion",
+        "target": "Azure Magpie",
+        "inlet": "source"
+      }
+    ]
   }
 }

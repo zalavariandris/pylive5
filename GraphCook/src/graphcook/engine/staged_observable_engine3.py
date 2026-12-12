@@ -136,28 +136,44 @@ class NodeId:
 type NodeStatus = ExecutionStatus[Any]
 
 
-class NodeSpec(TypedDict):
-    __operator__: OperatorHandle
-    kwargs: dict[str, Any]
+
+
+class NodeSpec:
+    def __init__(self, __operator__: OperatorHandle, kwargs: dict[str, Any]|None=None) -> None:
+        self.__operator__ = __operator__
+        self.kwargs = kwargs or dict()
+
+    def __getitem__(self, key: str) -> Any:
+        return self.kwargs[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self.kwargs[key] = value
+
+    def __contains__(self, key: str) -> bool:
+        return key in self.kwargs
+
+    def operator(self) -> OperatorHandle:
+        return self.__operator__
 
 
 from typing import TypedDict, TYPE_CHECKING
 if TYPE_CHECKING:
-    GraphSpec = nx.MultiDiGraph[NodeId, NodeSpec]
+    GraphSpec = nx.MultiDiGraph[NodeId, dict[str, NodeSpec]]
 else:
     GraphSpec = nx.MultiDiGraph
 
 ############
 # EXECUTOR #
 ############
-if TYPE_CHECKING:
-    ExecutionGraphPlan = nx.MultiDiGraph[NodeId, ExecutionNode]
-else:
-    ExecutionGraphPlan = nx.MultiDiGraph
-
 class ExecutionNode(TypedDict):
     __operator__: Callable # todo rename to func
     kwargs: dict[str, Any]
+
+if TYPE_CHECKING:
+    ExecutionGraphPlan = nx.MultiDiGraph[NodeId, dict[str, ExecutionNode]]
+else:
+    ExecutionGraphPlan = nx.MultiDiGraph
+
 
 class NodeExecutionError(Exception):
     def __init__(self, node: NodeId, reason: Exception) -> None:
@@ -370,70 +386,84 @@ def _prepare_graph(
 ) -> ExecutionGraphPlan:
     """"""
     execution_graph: ExecutionGraphPlan = nx.MultiDiGraph()
-    for node, attributes in graph_spec.nodes(data=True):
-        operator_handle: OperatorHandle = attributes["__operator__"]
+    for node_id, data in graph_spec.nodes(data=True):
+        spec = data['spec']
+        operator_handle: OperatorHandle = spec.__operator__
         execution_graph.add_node(
-            node,
+            node_id,
             __operator__=catalog.get(operator_handle),
-            kwargs=dict(attributes["kwargs"])
+            kwargs=dict(spec.kwargs)
         )
     for source, target, key in graph_spec.edges(keys=True):
         execution_graph.add_edge(source, target, key=key)
 
     return execution_graph
 
-def serialize_graph_spec(graph: GraphSpec) -> dict[str, Any]:
-    serialized: dict[str, Any] = {
-        "nodes": {},
-        "links": []
-    }
-    for node_id, config in graph.nodes(data=True):
-        serialized["nodes"][node_id.id] = {
-            "__operator__": config["__operator__"].name,
-            "kwargs": dict(config["kwargs"])
-        }
-    for source, target, inlet in graph.edges(keys=True):
-        serialized["links"].append({
-            "source": source.id,
-            "target": target.id,
-            "inlet": inlet
-        })
-    return serialized
+# def serialize_nodespec(node_spec: NodeSpec) -> dict[str, Any]:
+#     return {
+#         "__operator__": node_spec["__operator__"].name,
+#         "kwargs": dict(node_spec["kwargs"])
+#     }
+
+# def serialize_graphspec(graph: GraphSpec) -> dict[str, Any]:
+#     serialized: dict[str, Any] = {
+#         "nodes": {},
+#         "links": []
+#     }
+#     for node_id, data in graph.nodes(data=True):
+#         serialized["nodes"][node_id.id] = serialize_nodespec(config)
+
+#     for source, target, inlet in graph.edges(keys=True):
+#         serialized["links"].append({
+#             "source": source.id,
+#             "target": target.id,
+#             "inlet": inlet
+#         })
+#     return serialized
 
 
-def deserialize_graph_spec(serialized: dict[str, Any]) -> GraphSpec:
-    if not isinstance(serialized, dict):
-        raise ValueError("Graph must contain nodes and links")
-    nodes, links = serialized["nodes"], serialized["links"]
-    if not isinstance(nodes, dict) or not isinstance(links, list):
-        raise ValueError("Graph nodes must be an object and links must be a list")
-    graph: GraphSpec = nx.MultiDiGraph()
-    for node_id, config in nodes.items():
-        if (
-            not isinstance(node_id, str)
-            or not isinstance(config, dict)
-            or not isinstance(config.get("__operator__"), str)
-            or not isinstance(config.get("kwargs"), dict)
-        ):
-            raise ValueError("Each node needs a string ID, operator name, and kwargs object")
-        graph.add_node(NodeId(node_id),
-            __operator__=OperatorHandle(config["__operator__"]),
-            kwargs=dict(config["kwargs"]),
-        )
-    occupied_inlets: set[tuple[NodeId, str]] = set()
-    for link in links:
-        if not isinstance(link, dict) or not all(
-            isinstance(link.get(key), str) for key in ("source", "target", "inlet")
-        ):
-            raise ValueError("Each link needs source, target, and inlet strings")
-        source, target, inlet = NodeId(link["source"]), NodeId(link["target"]), link["inlet"]
-        if source not in graph or target not in graph:
-            raise ValueError("Both link endpoints must exist")
-        if (target, inlet) in occupied_inlets:
-            raise ValueError(f"Inlet already connected: {target!r}.{inlet!r}")
-        graph.add_edge(source, target, key=inlet)
-        occupied_inlets.add((target, inlet))
-    return graph
+# def deserialize_nodespec(serialized: dict[str, Any]) -> NodeSpec:
+#     if (
+#         not isinstance(serialized, dict)
+#         or not isinstance(serialized.get("__operator__"), str)
+#         or not isinstance(serialized.get("kwargs"), dict)
+#     ):
+#         raise ValueError("Node spec must contain an operator name and kwargs object")
+#     return {
+#         "__operator__": OperatorHandle(serialized["__operator__"]),
+#         "kwargs": dict(serialized["kwargs"])
+#     }
+
+# def deserialize_graphspec(serialized: dict[str, Any]) -> GraphSpec:
+#     if not isinstance(serialized, dict):
+#         raise ValueError("Graph must contain nodes and links")
+#     nodes, links = serialized["nodes"], serialized["links"]
+#     if not isinstance(nodes, dict) or not isinstance(links, list):
+#         raise ValueError("Graph nodes must be an object and links must be a list")
+#     graph: GraphSpec = nx.MultiDiGraph()
+#     for node_id, config in nodes.items():
+#         if (
+#             not isinstance(node_id, str)
+#             or not isinstance(config, dict)
+#             or not isinstance(config.get("__operator__"), str)
+#             or not isinstance(config.get("kwargs"), dict)
+#         ):
+#             raise ValueError("Each node needs a string ID, operator name, and kwargs object")
+#         graph.add_node(NodeId(node_id), **deserialize_nodespec(config))
+#     occupied_inlets: set[tuple[NodeId, str]] = set()
+#     for link in links:
+#         if not isinstance(link, dict) or not all(
+#             isinstance(link.get(key), str) for key in ("source", "target", "inlet")
+#         ):
+#             raise ValueError("Each link needs source, target, and inlet strings")
+#         source, target, inlet = NodeId(link["source"]), NodeId(link["target"]), link["inlet"]
+#         if source not in graph or target not in graph:
+#             raise ValueError("Both link endpoints must exist")
+#         if (target, inlet) in occupied_inlets:
+#             raise ValueError(f"Inlet already connected: {target!r}.{inlet!r}")
+#         graph.add_edge(source, target, key=inlet)
+#         occupied_inlets.add((target, inlet))
+#     return graph
 
 
 ###########
@@ -492,12 +522,15 @@ class ExecutionSession(Thread):
         # Document state
         self._script: str = script
         self._graph: GraphSpec = nx.MultiDiGraph() if graph is None else nx.MultiDiGraph(graph)
-        for attributes in self._graph.nodes.values():
-            attributes["kwargs"] = dict(attributes["kwargs"])
+        # todo: is this copy necessary? cause now we are moving to a class based nodespec
+        # for node_id, attributes in self._graph.nodes(data=True):
+        #     attributes["kwargs"] = dict(attributes["kwargs"])
+            
         self._operators_index: ManyToOneRelation[NodeId, OperatorHandle] = ManyToOneRelation()
         # init operator_index
         for node, node_data in self._graph.nodes(data=True):
-            if operator := node_data.get("__operator__"):
+            spec = node_data['spec']
+            if operator := spec.__operator__:
                 self._operators_index.set(node, operator)
         
         # Execution state
@@ -520,20 +553,81 @@ class ExecutionSession(Thread):
 
     """ serialization """
     def asdict(self) -> dict:
+        nodes = dict()
+        for node_id, node_data in self._graph.nodes(data=True):
+            node_spec = node_data["spec"]
+            node_dict = dict()
+            operator_handle:OperatorHandle = node_spec.__operator__
+            node_dict['__operator__'] = operator_handle.name
+            for attr, value in node_spec.kwargs.items():
+                node_dict[attr] = {
+                    "type": "literal",
+                    "value": value
+                }
+            nodes[node_id.id] = node_dict
+
+        for src, dst, inlet in self._graph.edges(keys=True):
+            assert isinstance(inlet, str)
+            node_dict = nodes[dst.id]
+            node_dict[inlet] = {
+                "type": "link",
+                "value": src.id
+            }
+
         with self._lock:
             return {
+                "version": 5,
                 "strategy": self._executor.__class__.__name__,
                 "script": self._script,
-                "graph": serialize_graph_spec(self._graph)
+                "graph": {
+                    'nodes': nodes
+                }
             }
 
     @classmethod
     def fromdict(cls, data: dict) -> Self:
-        assert 'script' in data 
-        assert 'graph' in data
-        script = data['script']
-        graph = deserialize_graph_spec(data['graph'])
-        return cls(strategy=StagedGraphExecutorStrategy, script=script, graph=graph)
+        script = data["script"]
+        nodes = data["graph"]["nodes"]
+        graph: GraphSpec = nx.MultiDiGraph()
+
+        # Deserialize nodes and literal arguments.
+        for node_id, node_data in nodes.items():
+            node_spec = NodeSpec(
+                __operator__=OperatorHandle(node_data["__operator__"])
+            )
+
+            kwargs = {
+                attr: value["value"]
+                for attr, value in node_data.items()
+                if attr != "__operator__" and value["type"] == "literal"
+            }
+
+            graph.add_node(
+                NodeId(node_id),
+                spec=node_spec,
+                kwargs=kwargs,
+            )
+
+        # Deserialize edges.
+        for node_id, node_data in nodes.items():
+            for inlet, value in node_data.items():
+                if inlet == "__operator__":
+                    continue
+
+                if value["type"] == "link":
+                    src_id = value["value"]
+
+                    graph.add_edge(
+                        NodeId(src_id),
+                        NodeId(node_id),
+                        key=inlet,
+                    )
+
+        return cls(
+            strategy=StagedGraphExecutorStrategy,
+            script=script,
+            graph=graph,
+        )
 
     """ Script
         stores the current script and its status
@@ -611,7 +705,7 @@ class ExecutionSession(Thread):
         with self._lock:
             if node in self._graph:
                 raise ValueError(f"Node already exists: {node!r}")
-            self._graph.add_node(node, __operator__=operator, kwargs={})
+            self._graph.add_node(node, spec=NodeSpec(__operator__=operator), kwargs={})
             if operator is not None:
                 self._operators_index.set(node, operator)
             changes = self._invalidate_nodes(node)
@@ -626,7 +720,7 @@ class ExecutionSession(Thread):
                 if link.source == node and link.target != node
             }
 
-            if op := self._graph.nodes[node].get("__operator__"):
+            if op := self._graph.nodes[node]["spec"].__operator__:
                 self._operators_index.delete(node, op)
             self._graph.remove_node(node)
             self._node_status.pop(node, None)
@@ -707,19 +801,19 @@ class ExecutionSession(Thread):
         
     def attributes(self, node: NodeId) -> Iterable[str]:
         with self._lock:
-            return tuple(self._graph.nodes[node]["kwargs"])
+            return tuple(self._graph.nodes[node]["spec"].kwargs)
 
     def attribute(self, node: NodeId, key: str) -> Any:
         with self._lock:
-            return self._graph.nodes[node]["kwargs"][key]
+            return self._graph.nodes[node]["spec"][key]
 
     def set_attribute(self, node: NodeId, key: str, value: Any) -> None:
         assert value is not inspect._empty
         with self._lock:
             node_config = self._graph.nodes[node]
-            kwargs = dict(node_config["kwargs"])
+            kwargs = dict(node_config["spec"].kwargs)
             kwargs[key] = value
-            node_config["kwargs"] = kwargs
+            node_config["spec"].kwargs = kwargs
             changes = self._invalidate_nodes(node)
         self._emit_invalidation(changes)
         self.events.attributes_changed.emit(frozenset({node}))
@@ -727,12 +821,12 @@ class ExecutionSession(Thread):
     def unset_attribute(self, node: NodeId, key: str) -> None:
         with self._lock:
             node_config = self._graph.nodes[node]
-            if key not in node_config["kwargs"]:
+            if key not in node_config["spec"].kwargs:
                 return
 
-            kwargs = dict(node_config["kwargs"])
+            kwargs = dict(node_config["spec"].kwargs)
             del kwargs[key]
-            node_config["kwargs"] = kwargs
+            node_config["spec"].kwargs = kwargs
             changes = self._invalidate_nodes(node)
         self._emit_invalidation(changes)
         self.events.attributes_changed.emit(frozenset({node}))
@@ -740,7 +834,7 @@ class ExecutionSession(Thread):
     # note: operator dont change during runtime
     def operator_of(self, node: NodeId) -> OperatorHandle | None:
         with self._lock:
-            return self._graph.nodes[node].get('__operator__')
+            return self._graph.nodes[node]["spec"].__operator__
 
     def nodes_using(self, *operators: OperatorHandle) -> set[NodeId]:
         with self._lock:
