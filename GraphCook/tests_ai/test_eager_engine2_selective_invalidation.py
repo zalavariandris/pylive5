@@ -7,7 +7,7 @@ import pytest
 
 from graphcook.engine.eager_observable_engine2 import (
     DirtyStatus,
-    EagerExecutionSession,
+    ExecutionSession,
     EagerGraphExecutorStrategy,
     NodeId,
     OperatorHandle,
@@ -15,15 +15,15 @@ from graphcook.engine.eager_observable_engine2 import (
 )
 
 
-def make_session(operators: dict[NodeId, str]) -> EagerExecutionSession:
+def make_session(operators: dict[NodeId, str]) -> ExecutionSession:
     graph = nx.MultiDiGraph()
     for node, name in operators.items():
         graph.add_node(node, __operator__=OperatorHandle(name), kwargs={})
-    return EagerExecutionSession(strategy=EagerGraphExecutorStrategy, graph=graph)
+    return ExecutionSession(strategy=EagerGraphExecutorStrategy, graph=graph)
 
 
 def run_reloads(
-    session: EagerExecutionSession, scripts: list[str]
+    session: ExecutionSession, scripts: list[str]
 ) -> list[set[NodeId]]:
     """Drive the real run loop synchronously, with cached nodes before each edit."""
     pending = iter(scripts)
@@ -126,7 +126,7 @@ def test_invalidate_nodes_using_accepts_multiple_or_no_operators() -> None:
 
 
 def test_graph_edit_methods_preserve_invalidation_notifications() -> None:
-    session = EagerExecutionSession(strategy=EagerGraphExecutorStrategy)
+    session = ExecutionSession(strategy=EagerGraphExecutorStrategy)
     first, second = NodeId("first"), NodeId("second")
     notifications: list[frozenset[NodeId]] = []
 

@@ -31,6 +31,12 @@ class MemoryCache(Mapping[KeyT, ValueT]):
     def __len__(self) -> int:
         return len(self._items)
 
+    def has(self, key: KeyT) -> bool:
+        return key in self._items
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._items
+
     def save(self, key: KeyT, value: ValueT) -> None:
         self._items[key] = value
 

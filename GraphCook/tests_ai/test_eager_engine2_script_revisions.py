@@ -9,7 +9,7 @@ import pytest
 from graphcook.engine import eager_observable_engine2 as engine
 
 
-def stop_session(session: engine.EagerExecutionSession) -> None:
+def stop_session(session: engine.ExecutionSession) -> None:
     session._stop_event.set()
     session.join(3)
     assert not session.is_alive()
@@ -22,7 +22,7 @@ def test_obsolete_load_cannot_overwrite_a_newer_dirty_script(
     first_entered, first_release = Event(), Event()
     next_entered, next_release, completed = Event(), Event(), Event()
     before, after = "def before(): return 1", "def after(): return 2"
-    session = engine.EagerExecutionSession(strategy=engine.EagerGraphExecutorStrategy, script=before)
+    session = engine.ExecutionSession(strategy=engine.EagerGraphExecutorStrategy, script=before)
     original = engine._execute_script
     failures: list[engine.NodeStatus] = []
 
@@ -64,7 +64,7 @@ def test_obsolete_load_cannot_overwrite_a_newer_dirty_script(
 
 
 def test_catalog_notification_is_emitted_once_and_outside_lock() -> None:
-    session = engine.EagerExecutionSession(strategy=engine.EagerGraphExecutorStrategy, script="def value(x=1): return x")
+    session = engine.ExecutionSession(strategy=engine.EagerGraphExecutorStrategy, script="def value(x=1): return x")
     completed = Event()
     changes: list[tuple[frozenset, frozenset, frozenset]] = []
     lock_available: list[bool] = []
@@ -97,7 +97,7 @@ def test_catalog_notification_is_emitted_once_and_outside_lock() -> None:
 
 
 def test_signature_extraction_failure_uses_guarded_failure_path() -> None:
-    session = engine.EagerExecutionSession(strategy=engine.EagerGraphExecutorStrategy, script="value = int")
+    session = engine.ExecutionSession(strategy=engine.EagerGraphExecutorStrategy, script="value = int")
     failed, recovered = Event(), Event()
 
     def on_status(status: engine.NodeStatus) -> None:
@@ -127,7 +127,7 @@ def test_failed_new_source_does_not_evaluate_old_or_discarded_callables(
     node = engine.NodeId("node")
     graph = nx.MultiDiGraph()
     graph.add_node(node, __operator__=engine.OperatorHandle("value"), kwargs={})
-    session = engine.EagerExecutionSession(strategy=engine.EagerGraphExecutorStrategy, script=first, graph=graph)
+    session = engine.ExecutionSession(strategy=engine.EagerGraphExecutorStrategy, script=first, graph=graph)
     completed, failed_cycle = Event(), Event()
     original = engine._execute_script
     original_wait = session._stop_event.wait
@@ -171,7 +171,7 @@ def test_failed_new_source_does_not_evaluate_old_or_discarded_callables(
 
 
 def test_run_emits_script_and_node_notifications_outside_lock() -> None:
-    session = engine.EagerExecutionSession(
+    session = engine.ExecutionSession(
         strategy=engine.EagerGraphExecutorStrategy,
         script="def value(): return 42",
     )
@@ -211,7 +211,7 @@ def test_run_emits_script_and_node_notifications_outside_lock() -> None:
 
 def test_script_success_observer_can_submit_another_edit() -> None:
     first, second = "def first(): return 1", "def second(): return 2"
-    session = engine.EagerExecutionSession(
+    session = engine.ExecutionSession(
         strategy=engine.EagerGraphExecutorStrategy, script=first
     )
     completed = Event()

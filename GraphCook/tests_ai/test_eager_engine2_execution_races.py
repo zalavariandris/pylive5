@@ -10,8 +10,8 @@ from graphcook.engine import eager_observable_engine2 as engine
 
 
 @pytest.fixture
-def session() -> Iterator[engine.EagerExecutionSession]:
-    session = engine.EagerExecutionSession(strategy=engine.EagerGraphExecutorStrategy)
+def session() -> Iterator[engine.ExecutionSession]:
+    session = engine.ExecutionSession(strategy=engine.EagerGraphExecutorStrategy)
     yield session
     session._stop_event.set()
     if session.ident is not None:
@@ -19,7 +19,7 @@ def session() -> Iterator[engine.EagerExecutionSession]:
         assert not session.is_alive()
 
 
-def add_value_node(session: engine.EagerExecutionSession, name: str, x: int) -> engine.NodeId:
+def add_value_node(session: engine.ExecutionSession, name: str, x: int) -> engine.NodeId:
     node = engine.NodeId(name)
     session.add_node(node, engine.OperatorHandle("value"))
     session.set_attribute(node, "x", x)
@@ -27,7 +27,7 @@ def add_value_node(session: engine.EagerExecutionSession, name: str, x: int) -> 
 
 
 def observe_success(
-    session: engine.EagerExecutionSession, node: engine.NodeId
+    session: engine.ExecutionSession, node: engine.NodeId
 ) -> tuple[Event, list[Any]]:
     completed = Event()
     values: list[Any] = []
@@ -43,7 +43,7 @@ def observe_success(
 
 
 def test_attribute_edit_during_call_discards_old_status_and_cache(
-    session: engine.EagerExecutionSession, monkeypatch: pytest.MonkeyPatch
+    session: engine.ExecutionSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entered, release, active = Event(), Event(), Event()
     calls: list[int] = []
@@ -83,7 +83,7 @@ def test_attribute_edit_during_call_discards_old_status_and_cache(
 
 @pytest.mark.parametrize("readd", [False, True])
 def test_removing_running_node_cannot_restore_old_data(
-    session: engine.EagerExecutionSession, monkeypatch: pytest.MonkeyPatch, readd: bool
+    session: engine.ExecutionSession, monkeypatch: pytest.MonkeyPatch, readd: bool
 ) -> None:
     entered, release, returned, settled = Event(), Event(), Event(), Event()
     calls: list[int] = []
@@ -134,7 +134,7 @@ def test_removing_running_node_cannot_restore_old_data(
 
 
 def test_source_edit_during_evaluation_rejects_old_operator_result(
-    session: engine.EagerExecutionSession, monkeypatch: pytest.MonkeyPatch
+    session: engine.ExecutionSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entered, release = Event(), Event()
     original = engine._execute_script
@@ -168,7 +168,7 @@ def test_source_edit_during_evaluation_rejects_old_operator_result(
 
 
 def test_link_edit_uses_new_dependencies_and_discards_partial_cache_writes(
-    session: engine.EagerExecutionSession, monkeypatch: pytest.MonkeyPatch
+    session: engine.ExecutionSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entered, release = Event(), Event()
 
@@ -204,7 +204,7 @@ def test_link_edit_uses_new_dependencies_and_discards_partial_cache_writes(
 
 
 def test_selection_change_discards_the_inflight_batch(
-    session: engine.EagerExecutionSession, monkeypatch: pytest.MonkeyPatch
+    session: engine.ExecutionSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entered, release = Event(), Event()
 
@@ -234,7 +234,7 @@ def test_selection_change_discards_the_inflight_batch(
         release.set()
 
 
-def test_read_collections_and_signatures_are_snapshots(session: engine.EagerExecutionSession) -> None:
+def test_read_collections_and_signatures_are_snapshots(session: engine.ExecutionSession) -> None:
     first = add_value_node(session, "first", 1)
     second = add_value_node(session, "second", 2)
     session.add_link(first, second, "x")
@@ -259,7 +259,7 @@ def test_read_collections_and_signatures_are_snapshots(session: engine.EagerExec
     assert "x" in session.operator_signature(handle).inlets
 
 
-def test_graph_notifications_allow_reentrant_reads_and_edits(session: engine.EagerExecutionSession) -> None:
+def test_graph_notifications_allow_reentrant_reads_and_edits(session: engine.ExecutionSession) -> None:
     node = add_value_node(session, "node", 1)
     snapshots: list[dict] = []
 
@@ -276,7 +276,7 @@ def test_graph_notifications_allow_reentrant_reads_and_edits(session: engine.Eag
     assert session.current_node() == node
 
 
-def test_stop_from_result_callback_does_not_join_itself(session: engine.EagerExecutionSession) -> None:
+def test_stop_from_result_callback_does_not_join_itself(session: engine.ExecutionSession) -> None:
     session.set_script("def value(x): return x")
     node = add_value_node(session, "node", 1)
     session.set_current_node(node)
@@ -293,7 +293,7 @@ def test_stop_from_result_callback_does_not_join_itself(session: engine.EagerExe
 
 
 def test_cache_snapshot_survives_invalidation_without_publishing_old_values(
-    session: engine.EagerExecutionSession, monkeypatch: pytest.MonkeyPatch
+    session: engine.ExecutionSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pause_next, paused, release = Event(), Event(), Event()
     source_calls: list[int] = []

@@ -1,0 +1,15 @@
+{
+  "strategy": "StagedGraphExecutorStrategy",
+  "script": "from vfxops.io import read_image\nfrom vfxops.file_sequence import FileSequence\n\ndef ReadVideo(path: str):\n    sequence = FileSequence.from_single_frame(path)\n\n    def render(frame: int):\n        image_path = sequence.get_path(frame)\n        return read_image(image_path)\n\n    return render\n        \ndef TimeEcho(source, duration: int = 2):\n    def render(frame: int):\n        images = [\n            source(frame + offset)\n            for offset in range(duration)\n        ]\n        return sum(images) / len(images)\n\n    return render\n        \n__all__ = [\n    \"ReadVideo\"\n]",
+  "graph": {
+    "nodes": {
+      "Violet Krill": {
+        "__operator__": "ReadVideo",
+        "kwargs": {
+          "path": "assets/SMPTE_Color_Bars_animation/SMPTE_Color_Bars_animation_00000.png"
+        }
+      }
+    },
+    "links": []
+  }
+}

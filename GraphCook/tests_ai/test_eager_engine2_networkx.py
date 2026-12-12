@@ -11,7 +11,7 @@ from psygnal import EmissionInfo
 from graphcook.core.cache import MemoryCache
 from graphcook.core.graph import Graph
 from graphcook.engine.eager_observable_engine2 import (
-    EagerExecutionSession,
+    ExecutionSession,
     Link,
     NodeId,
     NodeStatus,
@@ -25,7 +25,7 @@ from graphcook.engine.eager_observable_engine2 import (
 
 
 def test_parallel_links_and_inlet_ownership() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     source, other, target = map(NodeId, ("source", "other", "target"))
     for node in (source, other, target):
         session.add_node(node)
@@ -52,7 +52,7 @@ def test_parallel_links_and_inlet_ownership() -> None:
 
 
 def test_duplicate_and_missing_nodes_are_rejected_without_notifications() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     node, missing = NodeId("node"), NodeId("missing")
     operator = OperatorHandle("value")
     session.add_node(node, operator)
@@ -74,7 +74,7 @@ def test_duplicate_and_missing_nodes_are_rejected_without_notifications() -> Non
 
 
 def test_incident_links_include_both_directions_and_self_links_once() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     source, middle, target, isolated = map(NodeId, ("source", "middle", "target", "isolated"))
     for node in (source, middle, target, isolated):
         session.add_node(node)
@@ -94,7 +94,7 @@ def test_incident_links_include_both_directions_and_self_links_once() -> None:
 
 
 def test_snapshots_and_input_edits_have_independent_input_dictionaries() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     source, target = NodeId("source"), NodeId("target")
     session.add_node(source, OperatorHandle("value"))
     session.add_node(target, OperatorHandle("double"))
@@ -126,7 +126,7 @@ def test_constructor_copies_supplied_graph(legacy: bool) -> None:
         graph.add_node(source, **config)
         graph.add_node(target, **config)
         graph.add_edge(source, target, key="value")
-    session = EagerExecutionSession(graph=graph)
+    session = ExecutionSession(graph=graph)
     config["kwargs"]["value"] = 9
     graph.remove_node(target)
     assert type(session._graph) is nx.MultiDiGraph
@@ -150,7 +150,7 @@ def serialized_graph() -> dict[str, Any]:
 
 def test_existing_document_format_round_trips() -> None:
     document = {"script": "def value(value): return value", "graph": serialized_graph()}
-    session = EagerExecutionSession.fromdict(json.loads(json.dumps(document)))
+    session = ExecutionSession.fromdict(json.loads(json.dumps(document)))
     assert type(session._graph) is nx.MultiDiGraph
     assert session.asdict() == document
     assert session.attribute(NodeId("source"), "value") == 3
@@ -171,7 +171,7 @@ def test_loading_rejects_invalid_links(invalid_link: dict[str, Any]) -> None:
 
 
 def test_evaluation_uses_ancestors_and_parallel_inputs_only() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     source, target, unrelated = map(NodeId, ("source", "target", "unrelated"))
     session.add_node(source, OperatorHandle("value"))
     session.add_node(target, OperatorHandle("combine"))
@@ -209,7 +209,7 @@ def test_evaluation_uses_ancestors_and_parallel_inputs_only() -> None:
 
 
 def test_worker_evaluates_connected_graph_and_reacts_to_input_edits() -> None:
-    session = EagerExecutionSession(
+    session = ExecutionSession(
         "def value(value): return value\ndef combine(a, b): return a + b"
     )
     source, target = NodeId("source"), NodeId("target")

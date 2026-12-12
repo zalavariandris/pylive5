@@ -14,7 +14,7 @@ from qtpy.QtWidgets import QApplication
 
 from graphcook.engine.eager_observable_engine2 import (
     DirtyStatus,
-    EagerExecutionSession,
+    ExecutionSession,
     Link,
     NodeId,
     NodeStatus,
@@ -26,7 +26,7 @@ from graphcook.engine.eager_observable_engine2 import (
 
 
 def test_graph_notifications_describe_only_affected_collections() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     events: list[EmissionInfo] = []
     session.events.all.connect(events.append)
     source, target = NodeId("source"), NodeId("target")
@@ -60,7 +60,7 @@ def test_graph_notifications_describe_only_affected_collections() -> None:
 
 
 def test_catalog_emits_batched_added_removed_updated_handles() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     changes: list[tuple[frozenset, frozenset, frozenset]] = []
     session.events.operators_changed.connect(
         lambda added, removed, updated: changes.append((added, removed, updated))
@@ -83,7 +83,7 @@ def test_catalog_emits_batched_added_removed_updated_handles() -> None:
 
 
 def test_invalidation_publishes_statuses_after_clearing_cached_results() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     first, second = NodeId("first"), NodeId("second")
     session.add_node(first)
     session.add_node(second)
@@ -106,7 +106,7 @@ def test_invalidation_publishes_statuses_after_clearing_cached_results() -> None
 
 
 def test_empty_collection_changes_are_not_forwarded() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     events: list[EmissionInfo] = []
     session.events.all.connect(events.append)
     session._operator_catalog.notify({"kind": "map"})
@@ -115,7 +115,7 @@ def test_empty_collection_changes_are_not_forwarded() -> None:
 
 
 def test_value_events_and_session_isolation() -> None:
-    session, other = EagerExecutionSession(), EagerExecutionSession()
+    session, other = ExecutionSession(), ExecutionSession()
     assert isinstance(session.events, SessionEvents)
     assert session.events is not other.events
     events: list[EmissionInfo] = []
@@ -137,7 +137,7 @@ def test_value_events_and_session_isolation() -> None:
 
 
 def test_script_edit_invalidates_before_notifying_and_without_listeners() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     operator = OperatorHandle("value")
     session._operator_catalog[operator] = OperatorSignature("value", {}, 1)
     session._update_script_status(SucceededStatus(None))
@@ -165,7 +165,7 @@ def test_script_edit_invalidates_before_notifying_and_without_listeners() -> Non
 
 
 def test_stopping_worker_does_not_disable_edit_invalidation() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     node = NodeId("node")
     session.add_node(node)
     session._node_status[node] = SucceededStatus(1)
@@ -184,7 +184,7 @@ def test_stopping_worker_does_not_disable_edit_invalidation() -> None:
 
 @pytest.mark.parametrize("operation", ["add_link", "remove_link", "set_attribute", "unset_attribute"])
 def test_graph_edit_invalidates_dependents_before_notifications(operation: str) -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     source, target, leaf, unrelated = map(NodeId, ("source", "target", "leaf", "unrelated"))
     for node in (source, target, leaf, unrelated):
         session.add_node(node)
@@ -222,7 +222,7 @@ def test_graph_edit_invalidates_dependents_before_notifications(operation: str) 
 
 
 def test_remove_node_cleans_state_and_invalidates_only_surviving_dependents() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     upstream, removed, target, leaf = map(NodeId, ("upstream", "removed", "target", "leaf"))
     operator = OperatorHandle("value")
     for node in (upstream, removed, target, leaf):
@@ -260,7 +260,7 @@ def test_remove_node_cleans_state_and_invalidates_only_surviving_dependents() ->
 
 
 def test_rejected_link_does_not_invalidate_or_notify() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     source, target = NodeId("source"), NodeId("target")
     session.add_node(source)
     session.add_node(target)
@@ -280,7 +280,7 @@ def test_rejected_link_does_not_invalidate_or_notify() -> None:
 
 
 def test_graph_edit_invalidation_does_not_depend_on_public_signals() -> None:
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     node = NodeId("node")
     session.add_node(node)
     session._node_status[node] = SucceededStatus(1)
@@ -317,7 +317,7 @@ def test_worker_notifications_reach_qt_models(editor: ModuleType, qtbot: QtBot) 
             handler_threads.append(threading.current_thread())
             super()._on_node_statuses_changed(changed)
 
-    session = EagerExecutionSession("def value(): return 42")
+    session = ExecutionSession("def value(): return 42")
     node = NodeId("node")
     session.add_node(node, OperatorHandle("value"))
     catalog = CatalogModel(session)
@@ -362,7 +362,7 @@ def test_script_view_receives_grouped_events(editor: ModuleType, qtbot: QtBot) -
             handler_threads.append(threading.current_thread())
             super().on_script_status_changed(new_status)
 
-    session = EagerExecutionSession()
+    session = ExecutionSession()
     view = ScriptView(session)
     qtbot.addWidget(view)
     session.set_script("value = 5")
@@ -391,7 +391,7 @@ def test_document_changes_are_forwarded_once(editor: ModuleType, qtbot: QtBot) -
         documentChanged = Signal(object)
 
     observer = DocumentObserver()
-    changed: list[EagerExecutionSession] = []
+    changed: list[ExecutionSession] = []
     observer.documentChanged.connect(changed.append)
     session = editor.MainWindow.deserializeDocumentModel(observer, None)
     source, target = NodeId("source"), NodeId("target")

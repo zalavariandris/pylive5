@@ -43,7 +43,7 @@ import json
 
 from graphcook.engine.eager_observable_engine2 import (
     EMPTY,
-    EagerExecutionSession,
+    ExecutionSession,
     
     NodeId,
     Link,
@@ -67,7 +67,7 @@ from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDi
 # import gui components #
 #########################
 
-from qtpy.QtWidgets import QSizePolicy
+from qtpy.QtWidgets import QLabel, QSizePolicy
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
 from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSize
@@ -78,7 +78,7 @@ from qtpy.QtGui import QAction
 from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.widgets import DisplayWidget
 from myqtx.widgets.abstract_document_window import (
-    AbstractDocumentWindow, AbstractFramelessDocumentWindow
+    AbstractDocumentWindow
 )
 
 from QtScriptEditorAdvanced import ScriptEditAdvanced
@@ -134,7 +134,7 @@ class OperatorCatalogModel(QAbstractListModel):
     # Qt delivers worker notifications on the receiver's GUI thread without polling.
     _catalog_changed = Signal()
 
-    def __init__(self, session: EagerExecutionSession, parent:QWidget|None=None):
+    def __init__(self, session: ExecutionSession, parent:QWidget|None=None):
         super().__init__(parent=parent)
         self._session = session
 
@@ -171,7 +171,7 @@ class OperatorCatalogModel(QAbstractListModel):
 class SessionGraphModel(AbstractDAGModel):
     node_status_changed = Signal(object)
 
-    def __init__(self, session: EagerExecutionSession, parent=None):
+    def __init__(self, session: ExecutionSession, parent=None):
         super().__init__(parent)
         self._session = session
         self._session.events.node_status_changed.connect(
@@ -308,12 +308,16 @@ class SessionGraphModel(AbstractDAGModel):
                         return inlet_signature.default
                     
                     if annotation:=inlet_signature.annotation:
+                        if isinstance(annotation, str):
+                            try:
+                                annotation = eval(annotation)
+                            except Exception:
+                                pass
                         try:
-                            # todo: support string annotations
                             return annotation()
                         
                         except Exception:
-                            print(f"Failed to instantiate annotation for inlet {inlet}: {annotation}")
+                            print(f"Failed to instantiate annotation for inlet {inlet!r}: {annotation!r}")
                             return self.EMPTY
 
             case _:
@@ -436,7 +440,7 @@ class ScriptView(QWidget):
     _status_changed = Signal(object)
     _script_changed = Signal(str)
 
-    def __init__(self, session: EagerExecutionSession, parent:QWidget|None=None):
+    def __init__(self, session: ExecutionSession, parent:QWidget|None=None):
         super().__init__(parent=parent)
         self._session = session
         self._session.events.script_changed.connect(
@@ -533,7 +537,7 @@ class EagerNodeDataDelegate(NodeDataViewerDelegate):
 
 
 class EngineView(QWidget):
-    def __init__(self, session: EagerExecutionSession, parent=None):
+    def __init__(self, session: ExecutionSession, parent=None):
         super().__init__(parent)
         self._session = session
         
@@ -561,7 +565,14 @@ class EngineView(QWidget):
         self._graphview.setSelectionModel(self._selection)
         self._graphview.nodeRequested.connect(self.open_new_node_dialog)
         self._graphview.linkRequested.connect(self._add_link)
+        
         splitter.addWidget(self._graphview)
+        execution_strategy_label = QLabel(f"{self._session._executor.__class__.__name__}")
+        execution_strategy_label.setStyleSheet("""
+        color: rgba(0, 100, 170, 0.5);
+        """)
+        execution_strategy_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        execution_strategy_label.setParent(self._graphview)
         
         self._node_data_viewer = NodeDataViewer()
         self._node_data_viewer.setDelegate(EagerNodeDataDelegate())
@@ -619,19 +630,18 @@ class EngineView(QWidget):
         self._graphmodel.addLink(source, outlet, target, inlet)
 
 
-class MainWindow(AbstractFramelessDocumentWindow[EagerExecutionSession],):
+class MainWindow(AbstractDocumentWindow[ExecutionSession],):
         file_filter = "GraphCook documents (*.cook.json)"
 
         def sizeHint(self) -> QSize:
             return QSize(2200, 720)
 
-        def deserializeDocumentModel(self, content: bytes | None) -> EagerExecutionSession:
+        def deserializeDocumentModel(self, content: bytes | None) -> ExecutionSession:
             if content is None:
-                
-                session = EagerExecutionSession(strategy=EagerGraphExecutorStrategy)
+                session = ExecutionSession(strategy=EagerGraphExecutorStrategy)
             else:
                 data = json.loads(content.decode("utf-8"))
-                session = EagerExecutionSession.fromdict(EagerGraphExecutorStrategy, data)
+                session = ExecutionSession.fromdict(data)
             def mark_modified() -> None:
                 print("mark modified")
                 self.documentChanged.emit(session)
@@ -642,18 +652,18 @@ class MainWindow(AbstractFramelessDocumentWindow[EagerExecutionSession],):
             session.events.attributes_changed.connect(mark_modified)
             return session
 
-        def createDocumentView(self, document: EagerExecutionSession) -> EngineView:
+        def createDocumentView(self, document: ExecutionSession) -> EngineView:
             view = EngineView(session=document)
             document.start()
             return view
 
-        def serializeDocumentModel(self, document: EagerExecutionSession) -> bytes:
+        def serializeDocumentModel(self, document: ExecutionSession) -> bytes:
             data = document.asdict()
             return json.dumps(
                 data, indent=2, ensure_ascii=False
             ).encode("utf-8")
 
-        def destroyDocumentModel(self, document: EagerExecutionSession) -> None:
+        def destroyDocumentModel(self, document: ExecutionSession) -> None:
             document.stop()
 
         def destroyDocumentView(self, view: QWidget) -> None:

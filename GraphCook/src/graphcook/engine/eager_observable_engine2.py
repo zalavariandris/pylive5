@@ -134,11 +134,9 @@ class EagerGraphExecutorStrategy:
         execution_graph: ExecutionGraphPlan,
         targets: Iterable[NodeId],
         *,
-        callback: Callable[[NodeId, NodeStatus], None],
-        cache: MemoryCache[NodeId, Any] | None = None,
+        callback: Callable[[NodeId, NodeStatus], None]
     ) -> ExecutionResult:
         """Evaluate using a supplied working cache, or this strategy's cache synchronously."""
-        evaluation_cache = self.cache if cache is None else cache
         targets = tuple(targets)
         if len(targets) == 0:
             return {}
@@ -156,8 +154,8 @@ class EagerGraphExecutorStrategy:
             callback(current, RunningStatus())
 
             # check cache before executing operator
-            if current in evaluation_cache:
-                memo[current] = evaluation_cache[current]
+            if current in self.cache:
+                memo[current] = self.cache[current]
                 callback(current, SucceededStatus(value=memo[current]))
                 continue
 
@@ -169,6 +167,7 @@ class EagerGraphExecutorStrategy:
                 key: value for key, value in kwargs.items()
                 if not isinstance(value, NodeId)
             }
+
             for source, _, inlet in subgraph.in_edges(current, keys=True):
                 resolved_kwargs[inlet] = memo[source]
 
@@ -183,12 +182,10 @@ class EagerGraphExecutorStrategy:
                 raise NodeExecutionError(current, exc) from exc
             else:
                 memo[current] = result
-                evaluation_cache.save(current, result)
+                self.cache.save(current, result)
                 callback(current, SucceededStatus(value=result, duration_seconds=duration_seconds))
 
         return {node: memo[node] for node in memo}
-
-
 
 
 @dataclass(frozen=True)
@@ -196,9 +193,13 @@ class VideoContext:
     frames: frozenset[int]
 
 
-class TwoPassGraphExecutorStrategy:
+type Processor = Callable[[VideoContext], Any]
+type Pipeline = dict[NodeId, Processor]
+
+
+class StagedGraphExecutorStrategy:
     def __init__(self):
-        self.cache: MemoryCache[NodeId, Any] = MemoryCache()
+        self.cache = MemoryCache()
 
     def execute(
         self,
@@ -207,21 +208,85 @@ class TwoPassGraphExecutorStrategy:
         *,
         callback: Callable[[NodeId, NodeStatus], None],
         ctx: VideoContext,
-        cache: MemoryCache[NodeId, Any] | None = None,
     ) -> ExecutionResult:
-        memo: dict[NodeId, Any] = {}
 
-        # first pass: requests
-        pipeline: dict[NodeId, Callable[[VideoContext], Any]] = dict()
+        targets = tuple(targets)
+        if not targets:
+            return {}
 
-        for node in targets:
-            pipeline[node] = None
+        # Collect required nodes
+        required = set(targets)
+        for target in targets:
+            required.update(nx.ancestors(execution_graph, target))
 
-        # second pass: process
-        for node in targets:
-            memo[node] = ctx
+        graph = execution_graph.subgraph(required)
+        ordered_nodes = tuple(nx.topological_sort(graph))
 
-        return memo
+        # Pipeline and contextual memo
+        pipeline: Pipeline = {}
+        memo: dict[tuple[NodeId, VideoContext], Any] = {}
+
+        def manage(node: NodeId, processor: Processor) -> Processor:
+            """Add execution notifications and memoization."""
+            def managed(ctx: VideoContext) -> Any:
+                key = (node, ctx)
+
+                if key in memo:
+                    return memo[key]
+
+                callback(node, RunningStatus())
+
+                try:
+                    start = time.perf_counter()
+                    result = processor(ctx)
+                    duration = time.perf_counter() - start
+
+                except Exception as exc:
+                    callback(node, FailedStatus(reason=exc))
+
+                    if isinstance(exc, NodeExecutionError):
+                        raise
+
+                    raise NodeExecutionError(node, exc) from exc
+
+                memo[key] = result
+
+                callback(
+                    node,
+                    SucceededStatus(
+                        value=result,
+                        duration_seconds=duration,
+                    ),
+                )
+
+                return result
+
+            return managed
+
+        # Stage 1: Build pipeline
+        for node in ordered_nodes:
+            data = graph.nodes[node]
+            kwargs = dict(data["kwargs"])
+
+            # Connect upstream processors
+            for source, _, inlet in graph.in_edges(node, keys=True):
+                kwargs[inlet] = pipeline[source]
+
+            try:
+                operator = data["__operator__"]
+                processor: Processor = operator(**kwargs)
+
+            except Exception as exc:
+                callback(node, FailedStatus(reason=exc))
+                raise NodeExecutionError(node, exc) from exc
+
+            pipeline[node] = manage(node, processor)
+
+        # Stage 2: Execute pipeline
+        return {
+            target: pipeline[target](ctx)
+            for target in targets
+        }
 
 
 def _prepare_graph(
@@ -325,7 +390,7 @@ class SessionEvents(SignalGroup):
     current_node_changed = Signal()
 
 
-class EagerExecutionSession(Thread):
+class ExecutionSession(Thread):
     """Shared document state protected by _lock; user code runs on snapshots.
 
     Graph structure and input mappings are copied, but input/result objects are
@@ -381,10 +446,12 @@ class EagerExecutionSession(Thread):
     def fromdict(cls, data: dict) -> Self:
         assert 'script' in data and 'graph' in data
         strategy_name = data.get('strategy')
-        strategy: type[EagerGraphExecutorStrategy] | type[TwoPassGraphExecutorStrategy] = EagerGraphExecutorStrategy
+        strategy: type[EagerGraphExecutorStrategy] | type[StagedGraphExecutorStrategy] = EagerGraphExecutorStrategy
         match strategy_name:
             case "EagerGraphExecutorStrategy":
                 strategy = EagerGraphExecutorStrategy
+            case "StagedGraphExecutorStrategy":
+                strategy = StagedGraphExecutorStrategy
             case "TwoPassGraphExecutorStrategy":
                 strategy = TwoPassGraphExecutorStrategy
             case _:
@@ -579,6 +646,7 @@ class EagerExecutionSession(Thread):
             return self._graph.nodes[node]["kwargs"][key]
 
     def set_attribute(self, node: NodeId, key: str, value: Any) -> None:
+        assert value is not inspect._empty
         with self._lock:
             node_config = self._graph.nodes[node]
             kwargs = dict(node_config["kwargs"])
@@ -760,9 +828,9 @@ class EagerExecutionSession(Thread):
                 if can_execute:
                     execution_revision = self._execution_revision
                     execution_graph = _prepare_graph(self._graph, operators_cache)
-                    evaluation_cache: MemoryCache[NodeId, Any] = MemoryCache()
-                    for node, value in self._executor.cache.items():
-                        evaluation_cache.save(node, value)
+                    # evaluation_cache: MemoryCache[NodeId, Any] = MemoryCache()
+                    # for node, value in self._executor.cache.items():
+                    #     evaluation_cache.save(node, value)
 
             if can_execute:
                 assert current_node is not None
@@ -776,7 +844,7 @@ class EagerExecutionSession(Thread):
                         execution_graph,
                         targets=(current_node,),
                         callback=record_status,
-                        cache=evaluation_cache,
+                        # cache=evaluation_cache,
                     )
                 except BaseException as exc:
                     # Planning failures and failed dependencies must also leave
@@ -794,8 +862,8 @@ class EagerExecutionSession(Thread):
                         or self._stop_event.is_set()
                     ):
                         continue  # Discard both statuses and private cache writes.
-                    for node, value in evaluation_cache.items():
-                        self._executor.cache.save(node, value)
+                    # for node, value in evaluation_cache.items():
+                    #     self._executor.cache.save(node, value)
                     self._node_status.update(new_statuses)
                     changed_nodes = frozenset(new_statuses)
 
