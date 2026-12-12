@@ -55,8 +55,10 @@ from graphcook.engine.eager_observable_engine2 import (
     SucceededStatus, 
     FailedStatus, 
     DirtyStatus, 
-    RunningStatus
+    RunningStatus,
+    EagerGraphExecutorStrategy
 )
+from myqtx.widgets.timeslider import TimeSlider
 
 from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDict, ValueChange
 
@@ -192,6 +194,10 @@ class SessionGraphModel(AbstractDAGModel):
         )
 
     def _on_node_statuses_changed(self, changed: frozenset[NodeId]) -> None:
+        # A node may have been removed while this notification was queued.
+        changed = changed.intersection(self._session.nodes())
+        if not changed:
+            return
         self.nodesDataChanged.emit(
             [self._mapFromSource(node_id) for node_id in changed], 
             [1], 
@@ -467,8 +473,13 @@ class ScriptView(QWidget):
         main_layout.addWidget(self.statusbar)
 
     def on_script_status_changed(self, new_status):
+        # A queued notification may describe an older edit. Read current state.
+        new_status = self._session.get_script_status()
         print(new_status)
         match new_status:
+            case DirtyStatus():
+                self.statusbar.setStyleSheet("")
+                self.statusbar.clearMessage()
             case SucceededStatus() as success:
                 self.statusbar.setStyleSheet("")
                 self.statusbar.showMessage(f"Script compiled in {success.duration_seconds}s")
@@ -534,10 +545,10 @@ class EngineView(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         main_layout.addWidget(splitter)
+        self._timeslider = TimeSlider(start_frame=1, end_frame=100)
+        main_layout.addWidget(self._timeslider)
 
         self._script_view = ScriptView(session=session)
-
-
     
         splitter.addWidget(self._script_view)
 
@@ -616,10 +627,11 @@ class MainWindow(AbstractFramelessDocumentWindow[EagerExecutionSession],):
 
         def deserializeDocumentModel(self, content: bytes | None) -> EagerExecutionSession:
             if content is None:
-                session = EagerExecutionSession()
+                
+                session = EagerExecutionSession(strategy=EagerGraphExecutorStrategy)
             else:
                 data = json.loads(content.decode("utf-8"))
-                session = EagerExecutionSession.fromdict(data)
+                session = EagerExecutionSession.fromdict(EagerGraphExecutorStrategy, data)
             def mark_modified() -> None:
                 print("mark modified")
                 self.documentChanged.emit(session)

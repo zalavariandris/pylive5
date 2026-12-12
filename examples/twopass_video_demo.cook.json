@@ -1,0 +1,12 @@
+{
+  "script": "from vfxops.io import read_image\nfrom vfxops.io.file_sequence import FileSequence\n\ndef ReadVideo(path):\n    sequence = FileSequence.from_single_frame(path)\n    \n    def video(frame:int):\n        image_path = sequence.get_path(frame)\n        return read_image(image_path)\n        \n    return video\n        \ndef TimeEcho(video, duration:int=2):\n    def video(frame:int):\n        imgA = video(frame)\n        imgB = video(frame+1)\n        return (imgA+imgB)/2\n        \n    return video\n        \n__all__ = [\n    \"ReadVideo\"\n]",
+  "graph": {
+    "nodes": {
+      "Violet Krill": {
+        "__operator__": "ReadVideo",
+        "kwargs": {}
+      }
+    },
+    "links": []
+  }
+}

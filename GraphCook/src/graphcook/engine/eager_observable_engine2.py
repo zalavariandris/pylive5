@@ -2,20 +2,18 @@ from __future__ import annotations
 import copy
 import time
 from typing import Callable, Iterable, Self, TypedDict, Any
-from threading import Event, Thread, Lock
+from threading import Event, Thread, Lock, current_thread
 import inspect
 from dataclasses import dataclass
 
 from myutils.relations import ManyToOneRelation
+from myutils.source_diff import ast_functions_diff
 import networkx as nx
 from psygnal import Signal, SignalGroup
 from myutils.relations import ManyToOneRelation
 
 from ..core.graph import GraphProtocol, Link
-from ..core.changes import (
-    MappingChanges, ObservableDict, ValueChange
-)
-from ..core.cache import MemoryCache
+
 from ..core.execution_status import (
     ExecutionStatus, 
     SucceededStatus,
@@ -25,7 +23,7 @@ from ..core.execution_status import (
 )
 
 
-
+from ..core.cache import MemoryCache
 
 EMPTY = inspect.Parameter.empty
 OPERATOR_ATTRIBUTE = "__operator__"
@@ -121,42 +119,26 @@ class NodeExecutionError(Exception):
         
         super().__init__(f"Node {node}: {reason}")
 
+
 ExecutionResult = dict[NodeId, Any]
 
-class EagerExecutor:
+
+
+class EagerGraphExecutorStrategy:
     def __init__(self)->None:
         self._functions: dict[OperatorHandle, Callable] = {}
         self.cache: MemoryCache[NodeId, Any] = MemoryCache()
 
-    def prepare(
-        self,
-        graph_spec: nx.MultiDiGraph[NodeId, Any],
-        catalog: dict[OperatorHandle, Callable]
-    ) -> ExecutionGraphPlan:
-        """"""
-        execution_graph: ExecutionGraphPlan = nx.MultiDiGraph()
-        for node, attributes in graph_spec.nodes(data=True):
-            operator_handle: OperatorHandle = attributes["__operator__"]
-            execution_graph.add_node(
-                node,
-                __operator__=catalog[operator_handle],
-                kwargs=dict(attributes["kwargs"])
-            )
-        for source, target, key in graph_spec.edges(keys=True):
-            execution_graph.add_edge(source, target, key=key)
-
-        return execution_graph
-        
     def execute(
         self,
         execution_graph: ExecutionGraphPlan,
         targets: Iterable[NodeId],
         *,
-        callback: Callable[[NodeId, NodeStatus], None]
-        # cache: MemoryCache[NodeId, Any]
+        callback: Callable[[NodeId, NodeStatus], None],
+        cache: MemoryCache[NodeId, Any] | None = None,
     ) -> ExecutionResult:
-        """execute the plan.
-        """
+        """Evaluate using a supplied working cache, or this strategy's cache synchronously."""
+        evaluation_cache = self.cache if cache is None else cache
         targets = tuple(targets)
         if len(targets) == 0:
             return {}
@@ -174,8 +156,8 @@ class EagerExecutor:
             callback(current, RunningStatus())
 
             # check cache before executing operator
-            if current in self.cache:
-                memo[current] = self.cache[current]
+            if current in evaluation_cache:
+                memo[current] = evaluation_cache[current]
                 callback(current, SucceededStatus(value=memo[current]))
                 continue
 
@@ -201,11 +183,64 @@ class EagerExecutor:
                 raise NodeExecutionError(current, exc) from exc
             else:
                 memo[current] = result
-                self.cache.save(current, result)
+                evaluation_cache.save(current, result)
                 callback(current, SucceededStatus(value=result, duration_seconds=duration_seconds))
 
         return {node: memo[node] for node in memo}
 
+
+
+
+@dataclass(frozen=True)
+class VideoContext:
+    frames: frozenset[int]
+
+
+class TwoPassGraphExecutorStrategy:
+    def __init__(self):
+        self.cache: MemoryCache[NodeId, Any] = MemoryCache()
+
+    def execute(
+        self,
+        execution_graph: ExecutionGraphPlan,
+        targets: Iterable[NodeId],
+        *,
+        callback: Callable[[NodeId, NodeStatus], None],
+        ctx: VideoContext,
+        cache: MemoryCache[NodeId, Any] | None = None,
+    ) -> ExecutionResult:
+        memo: dict[NodeId, Any] = {}
+
+        # first pass: requests
+        pipeline: dict[NodeId, Callable[[VideoContext], Any]] = dict()
+
+        for node in targets:
+            pipeline[node] = None
+
+        # second pass: process
+        for node in targets:
+            memo[node] = ctx
+
+        return memo
+
+
+def _prepare_graph(
+    graph_spec: nx.MultiDiGraph[NodeId, Any],
+    catalog: dict[OperatorHandle, Callable]
+) -> ExecutionGraphPlan:
+    """"""
+    execution_graph: ExecutionGraphPlan = nx.MultiDiGraph()
+    for node, attributes in graph_spec.nodes(data=True):
+        operator_handle: OperatorHandle = attributes["__operator__"]
+        execution_graph.add_node(
+            node,
+            __operator__=catalog.get(operator_handle),
+            kwargs=dict(attributes["kwargs"])
+        )
+    for source, target, key in graph_spec.edges(keys=True):
+        execution_graph.add_edge(source, target, key=key)
+
+    return execution_graph
 
 def serialize_graph_spec(graph: GraphSpec) -> dict[str, Any]:
     serialized: dict[str, Any] = {
@@ -291,8 +326,15 @@ class SessionEvents(SignalGroup):
 
 
 class EagerExecutionSession(Thread):
-    """ Eager Execution Session """
+    """Shared document state protected by _lock; user code runs on snapshots.
+
+    Graph structure and input mappings are copied, but input/result objects are
+    shared references and must not be mutated in place during execution.
+    Private state helpers require the caller to hold _lock; events are emitted
+    after unlocking. Subscribers should reread current state when notified.
+    """
     def __init__(self, 
+        strategy,
         script: str="", 
         graph: GraphSpec | None = None
     )->None:
@@ -302,6 +344,8 @@ class EagerExecutionSession(Thread):
         # Document state
         self._script: str = script
         self._graph: GraphSpec = nx.MultiDiGraph() if graph is None else nx.MultiDiGraph(graph)
+        for attributes in self._graph.nodes.values():
+            attributes["kwargs"] = dict(attributes["kwargs"])
         self._operators_index: ManyToOneRelation[NodeId, OperatorHandle] = ManyToOneRelation()
         # init operator_index
         for node, node_data in self._graph.nodes(data=True):
@@ -310,12 +354,12 @@ class EagerExecutionSession(Thread):
         
         # Execution state
         self._script_status: NodeStatus = DirtyStatus()
-        self._operator_catalog: ObservableDict[OperatorHandle, OperatorSignature] = ObservableDict()
+        self._script_revision: int = 0
+        self._execution_revision: int = 0
+        self._operator_catalog: dict[OperatorHandle, OperatorSignature] = {}
         
         self._node_status: dict[NodeId, NodeStatus] = {}
-        self._executor = EagerExecutor()
-        # self._node_cache = MemoryCache[NodeId]()
-        self._operators_dirty: set[OperatorHandle] = set()
+        self._executor = strategy()
 
         # Selection
         self._current_node: NodeId | None = None
@@ -323,95 +367,139 @@ class EagerExecutionSession(Thread):
         # Execution control and subscriptions
         self._stop_event = Event()
         self._lock = Lock()
-        self._operator_catalog.listen(self._on_operators_changed)
 
     """ serialization """
     def asdict(self) -> dict:
-        return {
-            "script": self._script,
-            "graph": serialize_graph_spec(self._graph)
-        }
+        with self._lock:
+            return {
+                "strategy": self._executor.__class__.__name__,
+                "script": self._script,
+                "graph": serialize_graph_spec(self._graph)
+            }
 
     @classmethod
     def fromdict(cls, data: dict) -> Self:
         assert 'script' in data and 'graph' in data
+        strategy_name = data.get('strategy')
+        strategy: type[EagerGraphExecutorStrategy] | type[TwoPassGraphExecutorStrategy] = EagerGraphExecutorStrategy
+        match strategy_name:
+            case "EagerGraphExecutorStrategy":
+                strategy = EagerGraphExecutorStrategy
+            case "TwoPassGraphExecutorStrategy":
+                strategy = TwoPassGraphExecutorStrategy
+            case _:
+                print("default to EagerGraphExecutorStrategy")
+                strategy = EagerGraphExecutorStrategy
         script = data['script']
         graph = deserialize_graph_spec(data['graph'])
-        return cls(script=script, graph=graph)
-
-    """ Hooks """
-    def _on_operators_changed(
-        self,
-        change: MappingChanges[OperatorHandle, OperatorSignature, ValueChange[OperatorSignature]],
-    ) -> None:
-        added = frozenset(change.get("added", {}))
-        removed = frozenset(change.get("removed", {}))
-        updated = frozenset(change.get("updated", {}))
-        if added or removed or updated:
-            self.events.operators_changed.emit(added, removed, updated)
+        return cls(strategy=strategy, script=script, graph=graph)
 
     """ Script
         stores the current script and its status
     """
     def get_script(self) -> str:
-        return self._script
+        with self._lock:
+            return self._script
 
     def set_script(self, new_script: str) -> None:
-        if new_script == self._script:
-            return
+        with self._lock:
+            if new_script == self._script:
+                return
 
-        self._script = new_script
-        self._invalidate_script()
+            self._script = new_script
+            self._script_revision += 1
+            self._execution_revision += 1
+            status = DirtyStatus()
+            self._script_status = status
+
+        self.events.script_status_changed.emit(status)
         self.events.script_changed.emit(new_script)
 
     def get_script_status(self) -> NodeStatus:
-        return self._script_status
+        with self._lock:
+            return self._script_status
 
     def _update_script_status(self, status: NodeStatus) -> None:
-        self._script_status = status
+        with self._lock:
+            self._script_status = status
         self.events.script_status_changed.emit(status)
 
     """ Operators
         stores the available operators and their signatures
     """
     def operators(self) -> Iterable[OperatorHandle]:
-        return tuple(self._operator_catalog.keys())
+        with self._lock:
+            return tuple(self._operator_catalog.keys())
 
     def operator_signature(self, op: OperatorHandle) -> OperatorSignature | None:
-        return self._operator_catalog.get(op)
+        with self._lock:
+            signature = self._operator_catalog.get(op)
+            if signature is None:
+                return None
+            return OperatorSignature(signature.name, dict(signature.inlets), signature.revision)
+
+    def _update_operator_catalog(
+        self,
+        new_signatures: dict[OperatorHandle, OperatorSignature],
+    ) -> tuple[
+        frozenset[OperatorHandle],
+        frozenset[OperatorHandle],
+        frozenset[OperatorHandle],
+    ]:
+        """Update catalog state. Caller must hold self._lock."""
+        previous = self._operator_catalog
+        added = frozenset(new_signatures.keys() - previous.keys())
+        removed = frozenset(previous.keys() - new_signatures.keys())
+        updated = frozenset(
+            operator
+            for operator in new_signatures.keys() & previous.keys()
+            if new_signatures[operator] != previous[operator]
+        )
+
+        self._operator_catalog = dict(new_signatures)
+        return added, removed, updated
+
+
 
     """ Graph
         stores the dependency between nodes in the graph
     """
     def nodes(self)->tuple[NodeId, ...]:
-        return tuple(self._graph.nodes)
+        with self._lock:
+            return tuple(self._graph.nodes)
 
     def add_node(self, node: NodeId, operator: OperatorHandle|None=None) -> None:
-        if node in self._graph:
-            raise ValueError(f"Node already exists: {node!r}")
-        self._graph.add_node(node, __operator__=operator, kwargs={})
-        if operator is not None:
-            self._operators_index.add(node, operator)
-        self._invalidate_nodes(node)
+        with self._lock:
+            if node in self._graph:
+                raise ValueError(f"Node already exists: {node!r}")
+            self._graph.add_node(node, __operator__=operator, kwargs={})
+            if operator is not None:
+                self._operators_index.set(node, operator)
+            invalidated_nodes = self._invalidate_nodes(node)
+        if invalidated_nodes:
+            self.events.node_status_changed.emit(invalidated_nodes)
         self.events.nodes_changed.emit(frozenset({node}), frozenset())
 
     def remove_node(self, node: NodeId) -> None:
-        removed_links = frozenset(self.links(node))
-        downstream_targets = {
-            link.target for link in removed_links
-            if link.source == node and link.target != node
-        }
-        
-        if op:=self._graph.nodes[node].get("__operator__"):
-            self._operators_index.delete(node, op)
-        self._graph.remove_node(node)
-        self._node_status.pop(node, None)
-        self._executor.cache.remove(node)
-        selection_changed = self._current_node == node
-        if selection_changed:
-            self._current_node = None
+        with self._lock:
+            removed_links = frozenset(self._links_locked(node))
+            downstream_targets = {
+                link.target for link in removed_links
+                if link.source == node and link.target != node
+            }
 
-        self._invalidate_nodes(*downstream_targets)
+            if op := self._graph.nodes[node].get("__operator__"):
+                self._operators_index.delete(node, op)
+            self._graph.remove_node(node)
+            self._node_status.pop(node, None)
+            self._executor.cache.remove(node)
+            selection_changed = self._current_node == node
+            if selection_changed:
+                self._current_node = None
+
+            invalidated_nodes = self._invalidate_nodes(*downstream_targets)
+        if invalidated_nodes:
+            self.events.node_status_changed.emit(invalidated_nodes)
         self.events.nodes_changed.emit(frozenset(), frozenset({node}))
         if removed_links:
             self.events.links_changed.emit(frozenset(), removed_links)
@@ -419,20 +507,36 @@ class EagerExecutionSession(Thread):
             self.events.current_node_changed.emit()
 
     def links(self, node: NodeId|None = None) -> Iterable[Link[NodeId]]:
+        with self._lock:
+            return self._links_locked(node)
+
+    def _links_locked(self, node: NodeId | None) -> tuple[Link[NodeId], ...]:
+        """Return a snapshot. Caller must hold _lock."""
         if node is None:
-            for source, target, inlet in self._graph.edges(keys=True):
-                yield Link(source, target, inlet)
-            return
+            return tuple(
+                Link(source, target, inlet)
+                for source, target, inlet in self._graph.edges(keys=True)
+            )
 
         if node not in self._graph:
             raise KeyError(node)
-        for source, target, inlet in self._graph.in_edges(node, keys=True):
-            yield Link(source, target, inlet)
-        for source, target, inlet in self._graph.out_edges(node, keys=True):
-            if target != node:  # Self-links were already yielded as incoming edges.
-                yield Link(source, target, inlet)
+        incoming = tuple(
+            Link(source, target, inlet)
+            for source, target, inlet in self._graph.in_edges(node, keys=True)
+        )
+        outgoing = tuple(
+            Link(source, target, inlet)
+            for source, target, inlet in self._graph.out_edges(node, keys=True)
+            if target != node  # Self-links are already included in incoming.
+        )
+        return incoming + outgoing
 
     def can_add_link(self, src: NodeId, dst: NodeId, inlet: str) -> bool:
+        with self._lock:
+            return self._can_add_link_locked(src, dst, inlet)
+
+    def _can_add_link_locked(self, src: NodeId, dst: NodeId, inlet: str) -> bool:
+        """Validate against current graph state. Caller must hold _lock."""
         if src not in self._graph or dst not in self._graph:
             return False
         return not any(
@@ -440,20 +544,26 @@ class EagerExecutionSession(Thread):
         )
 
     def add_link(self, src: NodeId, dst: NodeId, inlet: str) -> None:
-        if not self.can_add_link(src, dst, inlet):
-            raise ValueError(
-                f"Cannot connect {src!r} to {dst!r}.{inlet!r}: "
-                "an endpoint is missing or the inlet is occupied"
-            )
-        self._graph.add_edge(src, dst, key=inlet)
-        self._invalidate_nodes(dst)
+        with self._lock:
+            if not self._can_add_link_locked(src, dst, inlet):
+                raise ValueError(
+                    f"Cannot connect {src!r} to {dst!r}.{inlet!r}: "
+                    "an endpoint is missing or the inlet is occupied"
+                )
+            self._graph.add_edge(src, dst, key=inlet)
+            invalidated_nodes = self._invalidate_nodes(dst)
+        if invalidated_nodes:
+            self.events.node_status_changed.emit(invalidated_nodes)
         self.events.links_changed.emit(frozenset({Link(src, dst, inlet)}), frozenset())
     
     def remove_link(self, src: NodeId, dst: NodeId, inlet: str) -> None:
-        if not self._graph.has_edge(src, dst, key=inlet):
-            raise KeyError(f"Link not found: {src!r} -> {dst!r}.{inlet!r}")
-        self._graph.remove_edge(src, dst, key=inlet)
-        self._invalidate_nodes(dst)
+        with self._lock:
+            if not self._graph.has_edge(src, dst, key=inlet):
+                raise KeyError(f"Link not found: {src!r} -> {dst!r}.{inlet!r}")
+            self._graph.remove_edge(src, dst, key=inlet)
+            invalidated_nodes = self._invalidate_nodes(dst)
+        if invalidated_nodes:
+            self.events.node_status_changed.emit(invalidated_nodes)
         self.events.links_changed.emit(frozenset(), frozenset({Link(src, dst, inlet)}))
 
     """ Attributes
@@ -461,72 +571,100 @@ class EagerExecutionSession(Thread):
     """
         
     def attributes(self, node: NodeId) -> Iterable[str]:
-        attributes = self._graph.nodes[node]
-        return attributes["kwargs"].keys()
+        with self._lock:
+            return tuple(self._graph.nodes[node]["kwargs"])
 
     def attribute(self, node: NodeId, key: str) -> Any:
-        attributes = self._graph.nodes[node]
-        return attributes["kwargs"][key]
+        with self._lock:
+            return self._graph.nodes[node]["kwargs"][key]
 
     def set_attribute(self, node: NodeId, key: str, value: Any) -> None:
-        node_config = self._graph.nodes[node]
-        kwargs = dict(node_config["kwargs"])
-        kwargs[key] = value
-        node_config["kwargs"] = kwargs
-        self._invalidate_nodes(node)
+        with self._lock:
+            node_config = self._graph.nodes[node]
+            kwargs = dict(node_config["kwargs"])
+            kwargs[key] = value
+            node_config["kwargs"] = kwargs
+            invalidated_nodes = self._invalidate_nodes(node)
+        if invalidated_nodes:
+            self.events.node_status_changed.emit(invalidated_nodes)
         self.events.attributes_changed.emit(frozenset({node}))
 
     def unset_attribute(self, node: NodeId, key: str) -> None:
-        node_config = self._graph.nodes[node]
-        if key not in node_config["kwargs"]:
-            return
+        with self._lock:
+            node_config = self._graph.nodes[node]
+            if key not in node_config["kwargs"]:
+                return
 
-        kwargs = dict(node_config["kwargs"])
-        del kwargs[key]
-        node_config["kwargs"] = kwargs
-        self._invalidate_nodes(node)
+            kwargs = dict(node_config["kwargs"])
+            del kwargs[key]
+            node_config["kwargs"] = kwargs
+            invalidated_nodes = self._invalidate_nodes(node)
+        if invalidated_nodes:
+            self.events.node_status_changed.emit(invalidated_nodes)
         self.events.attributes_changed.emit(frozenset({node}))
 
     # note: operator dont change during runtime
     def operator_of(self, node: NodeId) -> OperatorHandle | None:
-        attributes = self._graph.nodes[node]
-        return attributes.get('__operator__')
+        with self._lock:
+            return self._graph.nodes[node].get('__operator__')
 
-    def nodes_using(self, operator: OperatorHandle) -> set[NodeId]:
-        return self._operators_index.children_of(operator)
+
+    def nodes_using(self, *operators: OperatorHandle) -> set[NodeId]:
+        with self._lock:
+            return self._nodes_using_locked(*operators)
+
+    def _nodes_using_locked(self, *operators: OperatorHandle) -> set[NodeId]:
+        """Read the operator index. Caller must hold _lock."""
+        return {
+            node
+            for op in operators
+            for node in self._operators_index.children_of(op)
+        }
 
     """ execute """
     def current_node(self)->NodeId | None:
-        return self._current_node
+        with self._lock:
+            return self._current_node
 
     def set_current_node(self, node: NodeId | None) -> None:
-        self._current_node = node
+        with self._lock:
+            if node is not None and node not in self._graph:
+                raise KeyError(node)
+            if node == self._current_node:
+                return
+            self._current_node = node
+            self._execution_revision += 1
         self.events.current_node_changed.emit()
 
     def _invalidate_script(self) -> None:
-        self._operators_dirty = set(self._operator_catalog)
-        self._update_script_status(DirtyStatus())
+        with self._lock:
+            self._script_revision += 1
+            self._execution_revision += 1
+            status = DirtyStatus()
+            self._script_status = status
+        self.events.script_status_changed.emit(status)
 
-    def _invalidate_nodes(self, *nodes: NodeId) -> None:
+    def _invalidate_nodes_using(self, *operators: OperatorHandle) -> frozenset[NodeId]:
+        """Invalidate state without notifications. Caller must hold _lock."""
+        return self._invalidate_nodes(*self._nodes_using_locked(*operators))
+
+    def _invalidate_nodes(self, *nodes: NodeId) -> frozenset[NodeId]:
+        """Invalidate state and return affected IDs. Caller must hold _lock."""
+        # A removal with no descendants still invalidates an in-flight plan.
+        self._execution_revision += 1
         if not nodes:
-            return
+            return frozenset()
 
-        # invalidate nodes and their descendants.
-        # set status to diry, and clear the nodecache
-        downstream_nodes:set[NodeId] = set().union(
-            set(nodes), 
-            *[
-                nx.descendants(self._graph, nid)
-                for nid in nodes
-            ]
-        )
+        affected = set(nodes)
+        for node in nodes:
+            affected.update(nx.descendants(self._graph, node))
+
         self._node_status.update({
-            node_id: DirtyStatus() 
-            for node_id in downstream_nodes
+            node: DirtyStatus()
+            for node in affected
         })
-        for nid in downstream_nodes:
-            self._executor.cache.remove(nid)
-        self.events.node_status_changed.emit(frozenset(downstream_nodes))
+        self._executor.cache.remove(*affected)
+        return frozenset(affected)
 
     def start(self) -> None:
         """Start the auto-evaluation engine."""
@@ -539,110 +677,130 @@ class EagerExecutionSession(Thread):
         delay = 0.0
         cooldown = 1/60
         operators_cache: dict[OperatorHandle, Callable] = {}
+        loaded_script: str = ""
+        loaded_script_revision: int | None = None
 
 
         print("Starting engine run loop")
 
         while not self._stop_event.wait(delay): # 
             # EXECUTE OPERATORS
-            if isinstance(self._script_status, DirtyStatus): # TODO: consider using a threading.Event instead of repedatly checking the flag
+            with self._lock:
+                script_is_dirty = isinstance(self._script_status, DirtyStatus)
+                script_snapshot = self._script
+                script_revision = self._script_revision
+            if script_is_dirty: # TODO: consider using a threading.Event instead of repedatly checking the flag
                 print("Executing script...")
-                updated_operators: set[OperatorHandle] = set()
-                removed_operators: set[OperatorHandle] = set()
                 begin = time.perf_counter()
                 try:
-                    new_functions: dict[str, Callable] = _execute_script(self._script)
-                except BaseException as exc:
-                    print(f"Error executing script: {exc}")
-                    new_signatures = {}
-                    # self._observable_script_status.set(FailedStatus(reason=e))
-                    self._update_script_status(FailedStatus(reason=exc))
-                    
-                else:
-                    operators_cache = {
+                    new_functions: dict[str, Callable] = _execute_script(script_snapshot)
+                    changes = ast_functions_diff(loaded_script, script_snapshot)
+                    new_operators_cache = {
                         OperatorHandle(name): func 
                         for name, func in new_functions.items()
                     }
+
                     new_signatures = {
-                        OperatorHandle(name): OperatorSignature.from_func(func, revision=-1)
-                        for name, func in new_functions.items()
+                        handle: OperatorSignature.from_func(func, revision=-1)
+                        for handle, func in new_operators_cache.items()
                     }
-
-
-                    # find diff operators
+                except BaseException as exc:
+                    status = FailedStatus(reason=exc)
                     with self._lock:
-                        new_operator_keys = set(new_signatures.keys()) - set(self._operator_catalog.keys())
-                        removed_operators = set(self._operator_catalog.keys()) - set(new_signatures.keys())
-                        updated_operators = set(new_signatures.keys()) & set(self._operators_dirty)
+                        if script_revision != self._script_revision or self._stop_event.is_set():
+                            continue
+                        self._script_status = status
 
-                        for new_op in new_signatures:
-                            self._operator_catalog[new_op] = new_signatures[new_op]
+                    print(f"Error executing script: {exc}")
+                    self.events.script_status_changed.emit(status)
+                else:
+                    with self._lock:
+                        if script_revision != self._script_revision or self._stop_event.is_set():
+                            continue
 
-                        for removed_op in removed_operators:
-                            del self._operator_catalog[removed_op]
+                        # Commit this attempt's state.
+                        previous_signatures = self._operator_catalog
+                        # Structural equality is a heuristic: globals and Python
+                        # dependencies can change behavior without changing the AST.
+                        potentially_changed = {
+                            operator
+                            for operator in previous_signatures.keys() | new_signatures.keys()
+                            if operator.name not in changes.unchanged
+                            or previous_signatures.get(operator) != new_signatures.get(operator)
+                        }
 
-                        for updated_op in updated_operators:
-                            self._operator_catalog[updated_op] = new_signatures[updated_op]
+                        operators_cache = new_operators_cache
+                        catalog_changes = self._update_operator_catalog(new_signatures)
+                        invalidated_nodes = self._invalidate_nodes_using(*potentially_changed)
+                        loaded_script = script_snapshot
+                        loaded_script_revision = script_revision
+                        status = SucceededStatus(
+                            value=None,
+                            duration_seconds=time.perf_counter() - begin,
+                        )
+                        self._script_status = status
 
+                    self.events.script_status_changed.emit(status)
+                    if invalidated_nodes:
+                        self.events.node_status_changed.emit(invalidated_nodes)
+                    if any(catalog_changes):
+                        self.events.operators_changed.emit(*catalog_changes)
 
-                        self._update_script_status(SucceededStatus(value=None, duration_seconds=time.perf_counter() - begin))
+            # Snapshot shared state briefly; user code never holds the session lock.
+            with self._lock:
+                current_node = self._current_node
+                can_execute = (
+                    not self._stop_event.is_set()
+                    and loaded_script_revision == self._script_revision
+                    and isinstance(self._script_status, SucceededStatus)
+                    and current_node is not None
+                    and current_node in self._graph
+                    and isinstance(self._node_status.get(current_node, DirtyStatus()), DirtyStatus)
+                )
+                if can_execute:
+                    execution_revision = self._execution_revision
+                    execution_graph = _prepare_graph(self._graph, operators_cache)
+                    evaluation_cache: MemoryCache[NodeId, Any] = MemoryCache()
+                    for node, value in self._executor.cache.items():
+                        evaluation_cache.save(node, value)
 
-                # find nodes using the updated or removed operators
-                # .... note: consider using an operator_index_mapping to quickly find affected nodes for each operator
-                with self._lock:
-                    nodes_with_changed_operators = set(
-                        node_id
-                        for updated_op in updated_operators
-                        for node_id in self.nodes_using(updated_op)
-                    ) | set(
-                        node_id
-                        for removed_op in removed_operators
-                        for node_id in self.nodes_using(removed_op)
-                    )
-
-                    # include descendants as well
-                    for node_id in list(nodes_with_changed_operators):
-                        nodes_with_changed_operators.update(nx.descendants(self._graph, node_id))
-
-                    print("Nodes with changed operators:", nodes_with_changed_operators)
-
-                    # invalidate the nodes
-                    self._invalidate_nodes(*nodes_with_changed_operators)
-                    
-            # EXECUTE GRAPH
-            current_node = self._current_node
-
-            is_current_node_dirty =  current_node is not None and isinstance(self._node_status.get(current_node, DirtyStatus()), DirtyStatus)
-            if current_node and is_current_node_dirty:
-                print("Execute current node:", current_node)
-                # new_statuses = ->await evaluate upstream un-cached values
-                with self._lock:
-                    execution_graph = self._executor.prepare(
-                        graph_spec=self._graph, 
-                        catalog=operators_cache
-                    )
-
+            if can_execute:
+                assert current_node is not None
                 new_statuses: dict[NodeId, NodeStatus] = {}
 
                 def record_status(node: NodeId, status: NodeStatus) -> None:
                     new_statuses[node] = status
 
                 try:
-                    results = self._executor.execute(
+                    self._executor.execute(
                         execution_graph,
-                        targets=[current_node],
-                        callback=record_status
+                        targets=(current_node,),
+                        callback=record_status,
+                        cache=evaluation_cache,
                     )
-                except NodeExecutionError:
-                    # The callback already recorded FailedStatus.
-                    pass
-                else:
-                    # the callback already recorded success status as well
-                    pass
+                except BaseException as exc:
+                    # Planning failures and failed dependencies must also leave
+                    # the selected target in a terminal state, without killing run().
+                    for node, status in tuple(new_statuses.items()):
+                        if isinstance(status, RunningStatus):
+                            new_statuses[node] = FailedStatus(reason=exc)
+                    if not isinstance(new_statuses.get(current_node), FailedStatus):
+                        new_statuses[current_node] = FailedStatus(reason=exc)
 
                 with self._lock:
+                    if (
+                        execution_revision != self._execution_revision
+                        or loaded_script_revision != self._script_revision
+                        or self._stop_event.is_set()
+                    ):
+                        continue  # Discard both statuses and private cache writes.
+                    for node, value in evaluation_cache.items():
+                        self._executor.cache.save(node, value)
                     self._node_status.update(new_statuses)
-                    self.events.node_status_changed.emit(frozenset(new_statuses))
+                    changed_nodes = frozenset(new_statuses)
+
+                if changed_nodes:
+                    self.events.node_status_changed.emit(changed_nodes)
 
             # -> wait for cooldown to avoid excessive re-evaluation
             if self._stop_event.wait(cooldown): 
@@ -651,11 +809,12 @@ class EagerExecutionSession(Thread):
     def stop(self) -> None:
         # stop the execution thread for the graph engine
         self._stop_event.set()
-        if self.is_alive():
+        if self.is_alive() and current_thread() is not self:
             self.join()
 
     def node_status(self, node: NodeId) -> NodeStatus:
-        return self._node_status.get(node, DirtyStatus())
+        with self._lock:
+            return self._node_status.get(node, DirtyStatus())
 
 
 # signatures = evaluate_script(script_snapshot)

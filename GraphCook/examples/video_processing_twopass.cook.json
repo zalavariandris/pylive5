@@ -1,0 +1,33 @@
+{
+  "script": "def the_name():\n    return \"Mása\"\n    \ndef the_greeting():\n    return \"Heyy\"\n    \ndef hello_world(name:str, greeting:str=\"hello\"):\n    return f\"{greeting} {name}!\"\n    \ndef boom(): ...\n\n    ",
+  "graph": {
+    "nodes": {
+      "Tan Ox": {
+        "__operator__": "hello_world",
+        "kwargs": {
+          "greeting": "Hel"
+        }
+      },
+      "Beige Turkey": {
+        "__operator__": "the_greeting",
+        "kwargs": {}
+      },
+      "Pink Tahr": {
+        "__operator__": "the_name",
+        "kwargs": {}
+      }
+    },
+    "links": [
+      {
+        "source": "Beige Turkey",
+        "target": "Tan Ox",
+        "inlet": "greeting"
+      },
+      {
+        "source": "Pink Tahr",
+        "target": "Tan Ox",
+        "inlet": "name"
+      }
+    ]
+  }
+}
