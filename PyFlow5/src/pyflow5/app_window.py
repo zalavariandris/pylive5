@@ -4,7 +4,7 @@ from pathlib import Path
 
 from qtpy.QtCore import QSettings, Qt
 from qtpy.QtGui import QAction, QCloseEvent
-from qtpy.QtWidgets import QApplication, QMainWindow, QMenuBar, QMenu, QWidget
+from qtpy.QtWidgets import QApplication, QMainWindow, QMenuBar, QMenu, QMessageBox, QWidget
 
 from .core.file_io import write_text_atomic
 from .models.pyflow5_document import FileStamp, PyFlowDocument
@@ -42,6 +42,8 @@ class AppWindow(QMainWindow):
             except Exception as error:
                 print(f"Failed to load session: {error}")
                 new_document = PyFlowDocument()
+            else:
+                new_document = self.resolveSessionFileChange(new_document)
         else:
             new_document = PyFlowDocument()
 
@@ -206,6 +208,48 @@ class AppWindow(QMainWindow):
         document.restoreFileBinding(resolved_path, stat)
         document.setModified(modified)
         return document
+
+    def resolveSessionFileChange(
+        self, document: PyFlowDocument,
+    ) -> PyFlowDocument:
+        path = document.filePath()
+        previous_stamp = document.fileStat()
+        if path is None or previous_stamp is None:
+            return document
+
+        try:
+            current_stamp = FileStamp.fromStat(path.stat())
+        except OSError:
+            # Keep the recovered document if its file is unavailable.
+            return document
+
+        if current_stamp == previous_stamp:
+            return document
+
+        answer = QMessageBox.question(
+            self,
+            "File changed",
+            f"'{path}' has changed since the session's recorded file state.\n\n"
+            "Reload it from disk? This will replace the recovered session "
+            "contents, including any unsaved changes.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return document
+
+        try:
+            reloaded = PyFlowDocument.open(path)
+        except Exception as error:
+            QMessageBox.warning(
+                self,
+                "Cannot reload file",
+                f"The recovered session will be kept.\n\n{error}",
+            )
+            return document
+
+        document.close()
+        return reloaded
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._closed:

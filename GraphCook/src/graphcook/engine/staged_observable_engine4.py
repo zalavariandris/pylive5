@@ -2,6 +2,7 @@ from __future__ import annotations
 import sys
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
 from types import ModuleType
 from typing import Callable, Iterable, Mapping, Self, TypedDict, Any
 from threading import Event, Thread, Lock, current_thread
@@ -27,6 +28,11 @@ from ..core.cache import MemoryCache
 
 EMPTY = inspect.Parameter.empty
 OPERATOR_ATTRIBUTE = "__operator__"
+
+
+class nodemethod(staticmethod):
+    """Expose a static method to the inspector as (session, node, ctx, *, ...inputs)."""
+
 
 ############
 # PROVIDER #
@@ -55,6 +61,7 @@ def _execute_script(script: str, *, name: str = "<script>") -> dict[str, Callabl
     module = ModuleType(name)
     module.__package__ = ""
     namespace: dict[str, Any] = module.__dict__
+    namespace["nodemethod"] = nodemethod
     exec(compile(script, name, "exec"), namespace)
 
     callables = {key: value for key, value in namespace.items() if callable(value)}
@@ -108,6 +115,7 @@ class OperatorSignature:
     name: str
     inlets: dict[str, InletSignature] # todo: move this to the operator's signature
     revision: int
+    node_methods: tuple[str, ...] = ()
 
     @staticmethod
     def from_func(func: Callable[..., Any], revision: int) -> "OperatorSignature":
@@ -120,7 +128,11 @@ class OperatorSignature:
             )
             for name, param in sig.parameters.items()
         }
-        return OperatorSignature(name=func.__name__, inlets=inlets, revision=revision)
+        methods = tuple(
+            name for name, descriptor in inspect.getmembers_static(func)
+            if isinstance(descriptor, nodemethod)
+        ) if inspect.isclass(func) else ()
+        return OperatorSignature(func.__name__, inlets, revision, methods)
 
 
 
@@ -190,6 +202,15 @@ type Processor = Callable[[VideoContext], Any]
 type Pipeline = dict[NodeId, Processor]
 type FrameCache = dict[VideoContext, Any]
 type FrameKey = tuple[NodeId, VideoContext]
+
+
+@dataclass
+class _NodeMethodCall:
+    node: NodeId
+    name: str
+    ctx: VideoContext
+    graph_revision: int
+    script_revision: int
 
 
 @dataclass
@@ -294,6 +315,48 @@ class StagedGraphExecutorStrategy:
             self.commit(batch)
         return results
 
+    @staticmethod
+    def resolve_inputs(
+        graph: ExecutionGraphPlan,
+        node: NodeId,
+        pipeline: Pipeline,
+        names: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """Connected processors take precedence over literal arguments."""
+        inputs = {
+            key: value for key, value in graph.nodes[node]["kwargs"].items()
+            if names is None or key in names
+        }
+        for source, _, inlet in graph.in_edges(node, keys=True):
+            if names is None or inlet in names:
+                inputs[inlet] = pipeline[source]
+        return inputs
+
+    def method_inputs(
+        self, graph: ExecutionGraphPlan, node: NodeId, method: Callable,
+        ctx: VideoContext, batch: FrameBatch,
+    ) -> dict[str, Any]:
+        # The first three arguments are supplied by the session. A method such
+        # as clear_tracks() needs no pipeline, even if an input is broken.
+        params = tuple(inspect.signature(method).parameters.values())[3:]
+        names = None if any(p.kind == p.VAR_KEYWORD for p in params) else {
+            p.name for p in params if p.kind in (p.KEYWORD_ONLY, p.POSITIONAL_OR_KEYWORD)
+        }
+        sources = {
+            src for src, _, inlet in graph.in_edges(node, keys=True)
+            if names is None or inlet in names
+        }
+        pipeline = self.build_pipeline(
+            graph, sources, callback=lambda *_: None, ctx=ctx, batch=batch,
+        )
+        inputs = self.resolve_inputs(graph, node, pipeline, names)
+        # A literal may be omitted when the operator supplies its default.
+        operator = graph.nodes[node]["__operator__"]
+        for key, param in inspect.signature(operator).parameters.items():
+            if (names is None or key in names) and param.default is not EMPTY:
+                inputs.setdefault(key, param.default)
+        return inputs
+
     def build_pipeline(
         self,
         execution_graph: ExecutionGraphPlan,
@@ -318,11 +381,7 @@ class StagedGraphExecutorStrategy:
 
         for node in ordered_nodes:
             data = graph.nodes[node]
-            kwargs = dict(data["kwargs"])
-
-            # Connect upstream processors
-            for source, _, inlet in graph.in_edges(node, keys=True):
-                kwargs[inlet] = pipeline[source]
+            kwargs = self.resolve_inputs(graph, node, pipeline)
 
             try:
                 operator = data["__operator__"]
@@ -348,12 +407,11 @@ class StagedGraphExecutorStrategy:
         batch: FrameBatch,
     ) -> Processor:
         """Cache every sample. Only the requested frame belongs in the viewer."""
-        cached = batch.cached.get(node, {})
-
         def managed(frame: VideoContext) -> Any:
             key = (node, frame)
             if key in batch.computed:
                 return batch.computed[key][0]
+            cached = batch.cached.get(node, {})
             if frame in cached:
                 if frame == ctx:
                     callback(node, SucceededStatus(value=cached[frame]))
@@ -497,6 +555,7 @@ class SessionEvents(SignalGroup):
     script_status_changed = Signal(object) # new status
     node_status_changed = Signal(frozenset) # affected node IDs
     cached_frames_changed = Signal(frozenset) # nodes whose frame sets changed
+    node_method_finished = Signal(object, str, object)  # node, name, exception or None
 
     # Selection: controls evaluation/display without modifying the document.
     current_node_changed = Signal()
@@ -511,6 +570,8 @@ class ExecutionSession(Thread):
     Private state helpers require the caller to hold _lock; events are emitted
     after unlocking. Subscribers should reread current state when notified.
     """
+    _preview_interval = 1 / 60
+
     def __init__(self, 
         strategy,
         script: str="", 
@@ -542,6 +603,7 @@ class ExecutionSession(Thread):
         
         self._node_status: dict[NodeId, NodeStatus] = {}
         self._executor = strategy()
+        self._method: _NodeMethodCall | None = None
 
         # Selection
         self._current_node: NodeId | None = None
@@ -553,6 +615,10 @@ class ExecutionSession(Thread):
 
     """ serialization """
     def asdict(self) -> dict:
+        with self._lock:
+            return self._asdict_locked()
+
+    def _asdict_locked(self) -> dict:
         nodes = dict()
         for node_id, node_data in self._graph.nodes(data=True):
             node_spec = node_data["spec"]
@@ -574,15 +640,12 @@ class ExecutionSession(Thread):
                 "value": src.id
             }
 
-        with self._lock:
-            return {
-                "version": 5,
-                "strategy": self._executor.__class__.__name__,
-                "script": self._script,
-                "graph": {
-                    'nodes': nodes
-                }
-            }
+        return {
+            "version": 5,
+            "strategy": self._executor.__class__.__name__,
+            "script": self._script,
+            "graph": {"nodes": nodes},
+        }
 
     @classmethod
     def fromdict(cls, data: dict) -> Self:
@@ -592,10 +655,6 @@ class ExecutionSession(Thread):
 
         # Deserialize nodes and literal arguments.
         for node_id, node_data in nodes.items():
-            node_spec = NodeSpec(
-                __operator__=OperatorHandle(node_data["__operator__"])
-            )
-
             kwargs = {
                 attr: value["value"]
                 for attr, value in node_data.items()
@@ -604,8 +663,7 @@ class ExecutionSession(Thread):
 
             graph.add_node(
                 NodeId(node_id),
-                spec=node_spec,
-                kwargs=kwargs,
+                spec=NodeSpec(OperatorHandle(node_data["__operator__"]), kwargs),
             )
 
         # Deserialize edges.
@@ -671,7 +729,9 @@ class ExecutionSession(Thread):
             signature = self._operator_catalog.get(op)
             if signature is None:
                 return None
-            return OperatorSignature(signature.name, dict(signature.inlets), signature.revision)
+            return OperatorSignature(
+                signature.name, dict(signature.inlets), signature.revision, signature.node_methods,
+            )
 
     def _update_operator_catalog(
         self,
@@ -705,7 +765,7 @@ class ExecutionSession(Thread):
         with self._lock:
             if node in self._graph:
                 raise ValueError(f"Node already exists: {node!r}")
-            self._graph.add_node(node, spec=NodeSpec(__operator__=operator), kwargs={})
+            self._graph.add_node(node, spec=NodeSpec(__operator__=operator))
             if operator is not None:
                 self._operators_index.set(node, operator)
             changes = self._invalidate_nodes(node)
@@ -810,16 +870,20 @@ class ExecutionSession(Thread):
     def set_attribute(self, node: NodeId, key: str, value: Any) -> None:
         assert value is not inspect._empty
         with self._lock:
+            call = self._method_edit_locked()
             node_config = self._graph.nodes[node]
             kwargs = dict(node_config["spec"].kwargs)
             kwargs[key] = value
             node_config["spec"].kwargs = kwargs
             changes = self._invalidate_nodes(node)
+            if call is not None:
+                call.graph_revision = self._graph_revision
         self._emit_invalidation(changes)
         self.events.attributes_changed.emit(frozenset({node}))
 
     def unset_attribute(self, node: NodeId, key: str) -> None:
         with self._lock:
+            call = self._method_edit_locked()
             node_config = self._graph.nodes[node]
             if key not in node_config["spec"].kwargs:
                 return
@@ -828,6 +892,8 @@ class ExecutionSession(Thread):
             del kwargs[key]
             node_config["spec"].kwargs = kwargs
             changes = self._invalidate_nodes(node)
+            if call is not None:
+                call.graph_revision = self._graph_revision
         self._emit_invalidation(changes)
         self.events.attributes_changed.emit(frozenset({node}))
 
@@ -847,6 +913,50 @@ class ExecutionSession(Thread):
             for op in operators
             for node in self._operators_index.children_of(op)
         }
+
+    def node_methods(self, node: NodeId) -> tuple[str, ...]:
+        with self._lock:
+            return self._node_methods_locked(node)
+
+    def _node_methods_locked(self, node: NodeId) -> tuple[str, ...]:
+        if node not in self._graph or not isinstance(self._script_status, SucceededStatus):
+            return ()
+        handle = self._graph.nodes[node]["spec"].operator()
+        signature = self._operator_catalog.get(handle)
+        return signature.node_methods if signature else ()
+
+    def node_method_running(self) -> bool:
+        with self._lock:
+            return self._method is not None
+
+    def invoke_node_method(self, node: NodeId, name: str) -> bool:
+        """Schedule one inspector action on the session thread at the current frame."""
+        with self._lock:
+            if (
+                self._method is not None or self._stop_event.is_set()
+                or name not in self._node_methods_locked(node)
+            ):
+                return False
+            self._method = _NodeMethodCall(
+                node, name, self._context, self._graph_revision, self._script_revision,
+            )
+            return True
+
+    def _check_method_locked(self, call: _NodeMethodCall) -> None:
+        if (
+            self._stop_event.is_set()
+            or call.script_revision != self._script_revision
+            or call.graph_revision != self._graph_revision
+        ):
+            raise RuntimeError("Node method interrupted by a document edit or session shutdown")
+
+    def _method_edit_locked(self) -> _NodeMethodCall | None:
+        # A generator can commit multiple times. Only its own writes advance
+        # its revision. An intervening GUI edit must win, even mid-step.
+        if current_thread() is self and self._method is not None:
+            self._check_method_locked(self._method)
+            return self._method
+        return None
 
     """ context """
     def context(self) -> VideoContext:
@@ -930,7 +1040,6 @@ class ExecutionSession(Thread):
     def run(self)->None:
         """ runs on the background thread and executes operators as needed """
         delay = 0.0
-        cooldown = 1/60
         operators_cache: dict[OperatorHandle, Callable] = {}
         loaded_script: str = ""
         loaded_script_revision: int | None = None
@@ -1000,11 +1109,62 @@ class ExecutionSession(Thread):
                     if any(catalog_changes):
                         self.events.operators_changed.emit(*catalog_changes)
 
+            with self._lock:
+                call = self._method
+            if call is not None:
+                self._run_node_method(call, operators_cache)
             self._evaluate_current(loaded_script_revision, operators_cache)
 
             # -> wait for cooldown to avoid excessive re-evaluation
-            if self._stop_event.wait(cooldown): 
+            if self._stop_event.wait(self._preview_interval):
                 break 
+
+    def _run_node_method(
+        self, call: _NodeMethodCall, operators: dict[OperatorHandle, Callable],
+    ) -> None:
+        """Run an ordinary method once or give each generator yield a preview pass."""
+        error: BaseException | None = None
+        try:
+            with self._lock:
+                self._check_method_locked(call)
+                graph = _prepare_graph(self._graph, operators)
+                batch = self._executor.snapshot()
+
+            operator = graph.nodes[call.node]["__operator__"]
+            descriptor = inspect.getattr_static(operator, call.name)
+            if not isinstance(descriptor, nodemethod):
+                raise ValueError(f"Unknown node method: {call.name}")
+            method = descriptor.__func__
+            inputs = self._executor.method_inputs(graph, call.node, method, call.ctx, batch)
+            with self._lock:
+                self._check_method_locked(call)
+            result = method(self, call.node, call.ctx, **inputs)
+            steps = result if isinstance(result, Iterator) else iter(())
+            done = object()
+            while True:
+                with self._lock:
+                    self._check_method_locked(call)
+                step = next(steps, done)
+                with self._lock:
+                    self._check_method_locked(call)
+                    changed = self._executor.commit(batch)
+                if changed:
+                    self.events.cached_frames_changed.emit(changed)
+                if step is done:
+                    break
+
+                self._evaluate_current(call.script_revision, operators)
+                # Bound the samples held by long actions to one step plus the cache.
+                batch.computed.clear()
+                self._stop_event.wait(self._preview_interval)
+                with self._lock:
+                    batch.cached = self._executor.snapshot().cached
+        except BaseException as exc:
+            error = exc
+        finally:
+            with self._lock:
+                self._method = None
+            self.events.node_method_finished.emit(call.node, call.name, error)
 
     def _evaluate_current(
         self,

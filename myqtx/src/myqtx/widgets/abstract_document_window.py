@@ -458,7 +458,7 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
             raise OSError("Could not store session settings.")
 
     def restoreSession(self) -> bool:
-        """Restore content and its saved file baseline without reopening it."""
+        """Restore the session, offering to reload its file if it changed."""
         try:
             contents = self._settings.value("session/contents")
             if contents is None:
@@ -490,7 +490,49 @@ class AbstractDocumentWindow(QWidget, Generic[DocumentT], metaclass=AbstractQObj
             QMessageBox.warning(self, "Could not restore session", str(error))
             return False
 
+        entry = self._resolve_session_file_change(entry)
         return self._replace_document(entry)
+
+    def _resolve_session_file_change(
+        self, entry: DocumentEntry[DocumentT],
+    ) -> DocumentEntry[DocumentT]:
+        path = entry.path
+        if path is None or entry.file_stamp is None:
+            return entry
+
+        try:
+            current_stamp = FileStamp.from_stat(path.stat())
+        except OSError:
+            # Keep the recovered document if its file is unavailable.
+            return entry
+        if current_stamp == entry.file_stamp:
+            return entry
+
+        answer = QMessageBox.question(
+            self,
+            "File on disk is newer",
+            f"'{Path(path).stem}' has changed since the session's recorded file state.\n\nWould you like to reload it from disk?\n\n",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return entry
+
+        try:
+            with path.open("rb") as stream:
+                contents = stream.read()
+                stamp = FileStamp.from_stat(os.fstat(stream.fileno()))
+            reloaded = self._create_entry(contents, path, stamp)
+        except Exception as error:
+            QMessageBox.warning(
+                self,
+                "Cannot reload file",
+                f"The recovered session will be kept.\n\n{error}",
+            )
+            return entry
+
+        self._destroy_entry(entry)
+        return reloaded
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._closed:

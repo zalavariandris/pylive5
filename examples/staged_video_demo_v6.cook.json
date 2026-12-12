@@ -1,11 +1,67 @@
 {
   "version": 5,
   "strategy": "StagedGraphExecutorStrategy",
-  "script": "from pathlib import Path\nfrom vfxops.io import read_image\nfrom vfxops.file_sequence import FileSequence\n\n\ndef ReadVideo(path:str):\n    seq = FileSequence.from_single_frame(path)\n    def render(frame:int):\n        frame_path = seq.get_path(frame)\n        return read_image(frame_path)\n        \n    return render\n\n    \nclass Tracker\n    def __init__(source, tracks):\n        def render(frame:int):\n            return source(frame)\n            \n        return render\n        \n    @nodemethod\n    def trackforward(session, node, ctx, *, source, tracks=None):\n        ...\n        \n    @nodemethod\n    def clear_tracks(session, node, ctx):\n        session.set_attribute(node, \"tracks\", {})\n\n        \ndef WriteVideo(source, path:str):\n    def render(frame:int):\n        return source(frame)\n    return render",
+  "script": "from collections.abc import Callable, Iterator\nfrom pathlib import Path\n\nimport numpy as np\nfrom vfxops.io import read_image\nfrom vfxops.file_sequence import FileSequence\nfrom graphcook.engine.staged_observable_engine4 import nodemethod\n\n__all__ = [\"ReadVideo\", \"Tracker\", \"WriteVideo\"]\ntype Video = Callable[[int], np.ndarray]\n\n\ndef ReadVideo(path: str) -> Video:\n    # Loop the short demo sequence across the timeline.\n    path = Path(path)\n    if not path.is_absolute():\n        for root in (Path.cwd(), *Path.cwd().parents):\n            if (root / path).is_file():\n                path = root / path\n                break\n    seq = FileSequence.from_single_frame(path)\n\n    def render(frame: int) -> np.ndarray:\n        index = seq.first + (frame - 1) % (seq.last - seq.first + 1)\n        return read_image(seq.get_path(index))\n\n    return render\n\n\nclass Tracker:\n    def __init__(self, source: Video, tracks: dict | None = None) -> None:\n        self.source = source\n        self.tracks = tracks or {}\n\n    def __call__(self, frame: int) -> np.ndarray:\n        image = self.source(frame)\n        offset = self.tracks.get(str(frame))\n        if offset is None:\n            return image\n        dx, dy = offset\n        return np.roll(image, (dy, dx), axis=(0, 1))\n\n    @nodemethod\n    def track_forward(session, node, ctx: int, *, source: Video, tracks: dict | None = None) -> Iterator[int]:\n        # Simulate motion with pixel offsets. Each step publishes a fresh map.\n        keys = dict(tracks or {})\n        for frame in range(ctx, min(ctx + 10, 101)):\n            height, width = source(frame).shape[:2]\n            dx = round(width * (0.10 + 0.06 * np.sin(frame / 3)))\n            dy = round(height * 0.06 * np.cos(frame / 3))\n            keys[str(frame)] = [dx, dy]\n            session.set_attribute(node, \"tracks\", keys.copy())\n            session.set_context(frame)\n            yield frame\n\n    @nodemethod\n    def clear_tracks(session, node, ctx: int) -> None:\n        session.set_attribute(node, \"tracks\", {})\n\n\ndef WriteVideo(source: Video, path: str = \"\") -> Video:\n    return source\n",
   "graph": {
     "nodes": {
       "Emerald Horse": {
-        "__operator__": "ReadVideo"
+        "__operator__": "ReadVideo",
+        "path": {
+          "type": "literal",
+          "value": "assets/SMPTE_Color_Bars_animation/SMPTE_Color_Bars_animation_00000.png"
+        }
+      },
+      "Tracker": {
+        "__operator__": "Tracker",
+        "tracks": {
+          "type": "literal",
+          "value": {
+            "6": [
+              111,
+              -13
+            ],
+            "7": [
+              103,
+              -21
+            ],
+            "8": [
+              92,
+              -27
+            ],
+            "9": [
+              78,
+              -30
+            ],
+            "10": [
+              64,
+              -30
+            ],
+            "11": [
+              50,
+              -27
+            ],
+            "12": [
+              39,
+              -20
+            ],
+            "13": [
+              32,
+              -11
+            ],
+            "14": [
+              29,
+              -1
+            ],
+            "15": [
+              31,
+              9
+            ]
+          }
+        },
+        "source": {
+          "type": "link",
+          "value": "Emerald Horse"
+        }
       }
     }
   }

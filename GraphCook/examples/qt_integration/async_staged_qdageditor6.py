@@ -12,7 +12,7 @@ import json
 # import engine #
 #################
 
-from graphcook.engine.staged_observable_engine3 import (
+from graphcook.engine.staged_observable_engine4 import (
     EMPTY,
     ExecutionSession,
     
@@ -39,7 +39,7 @@ from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDi
 # import gui components #
 #########################
 
-from qtpy.QtWidgets import QLabel, QSizePolicy
+from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
 from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSize
@@ -57,6 +57,7 @@ from QtScriptEditorAdvanced import ScriptEditAdvanced
 
 from qdageditor5.models.graph_selection_model import GraphSelectionModel
 from qdageditor5.views.graph_view_with_inspector import GraphViewWithInspector
+from qdageditor5.views.node_inspector_delegate import NodeInspectorDelegate
 from qdageditor5.views.node_data_viewer import NodeDataViewer
 from qdageditor5.views.node_data_viewer import NodeDataViewerDelegate
 from qdageditor5.models.abstract_dag_model import (
@@ -142,6 +143,8 @@ class OperatorCatalogModel(QAbstractListModel):
 
 class SessionGraphModel(AbstractDAGModel):
     node_status_changed = Signal(object)
+    _attributes_changed = Signal(object)
+    _operators_changed = Signal(object)
 
     def __init__(self, session: ExecutionSession, parent=None):
         super().__init__(parent)
@@ -149,6 +152,23 @@ class SessionGraphModel(AbstractDAGModel):
         self._session.events.node_status_changed.connect(
             lambda nodes: self.node_status_changed.emit(nodes))
         self.node_status_changed.connect(self._on_node_statuses_changed)
+        self._session.events.attributes_changed.connect(
+            lambda nodes: self._attributes_changed.emit(nodes))
+        self._attributes_changed.connect(self._on_attributes_changed)
+        self._session.events.operators_changed.connect(
+            lambda added, removed, updated: self._operators_changed.emit(added | removed | updated))
+        self._operators_changed.connect(self._on_operators_changed)
+
+    @Slot(object)
+    def _on_attributes_changed(self, nodes: frozenset[NodeId]) -> None:
+        for node in nodes.intersection(self._session.nodes()):
+            name = self._mapFromSource(node)
+            self.inletDataChanged.emit(name, tuple(self.inlets(name)), [])
+
+    @Slot(object)
+    def _on_operators_changed(self, operators: frozenset[OperatorHandle]) -> None:
+        for node in self._session.nodes_using(*operators):
+            self.inletsReset.emit(self._mapFromSource(node))
 
     # Adapter
     def _mapFromSource(self, node_id: NodeId) -> NodeName:
@@ -200,7 +220,9 @@ class SessionGraphModel(AbstractDAGModel):
                         status: NodeStatus | None = self._session.node_status(node_id)
                         match status:
                             case SucceededStatus() as success:
-                                return f"✨{success.duration_seconds}s"
+                                if success.duration_seconds is None:
+                                    return "Cached"
+                                return f"{1000 * success.duration_seconds:.1f} ms"
                             case RunningStatus() as running:
                                 return f"🧠..."
                             case FailedStatus() as failure:
@@ -284,7 +306,7 @@ class SessionGraphModel(AbstractDAGModel):
                             try:
                                 annotation = eval(annotation)
                             except Exception:
-                                pass
+                                return self.EMPTY
                         try:
                             return annotation()
                         
@@ -361,7 +383,6 @@ class SessionGraphModel(AbstractDAGModel):
                 value
             )
 
-        self.inletDataChanged.emit(node, (inlet,), [])
         return True
 
     # DELETE
@@ -510,8 +531,79 @@ class EagerNodeDataDelegate(NodeDataViewerDelegate):
         editor.deleteLater()
 
 
+class StagedInspectorDelegate(NodeInspectorDelegate):
+    """Show generated dictionary inputs as a read-only summary."""
+
+    def setEditorData(
+        self, model: AbstractDAGModel, node: NodeName, inlet: InletName, widget: QWidget,
+    ) -> None:
+        if isinstance(widget, QLabel):
+            value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
+            if isinstance(value, dict):
+                widget.setText("1 key" if len(value) == 1 else f"{len(value)} keys")
+                widget.setToolTip(str(value))
+                return
+        super().setEditorData(model, node, inlet, widget)
+
+
+class NodeMethodPanel(QWidget):
+    """Inspector buttons for the selected operator's decorated methods."""
+    _refresh_requested = Signal()
+    _finished = Signal(object, str, object)
+
+    def __init__(self, session: ExecutionSession, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._session = session
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._buttons = QHBoxLayout()
+        layout.addLayout(self._buttons)
+        self._message = QLabel()
+        self._message.setTextFormat(Qt.TextFormat.PlainText)
+        self._message.setWordWrap(True)
+        layout.addWidget(self._message)
+        self._refresh_requested.connect(self._refresh)
+        self._finished.connect(self._on_finished)
+        session.events.current_node_changed.connect(self._refresh_requested.emit)
+        session.events.script_status_changed.connect(lambda _: self._refresh_requested.emit())
+        session.events.node_method_finished.connect(self._finished.emit)
+        self._refresh()
+
+    @Slot()
+    def _refresh(self) -> None:
+        while self._buttons.count():
+            button = self._buttons.takeAt(0).widget()
+            button.hide()
+            button.deleteLater()
+        self._message.hide()
+        node = self._session.current_node()
+        methods = self._session.node_methods(node) if node is not None else ()
+        self.setVisible(bool(methods))
+        if node is None:
+            return
+        for name in methods:
+            button = QPushButton(name.replace("_", " ").title())
+            button.clicked.connect(lambda checked=False, method=name: self._invoke(node, method))
+            self._buttons.addWidget(button)
+        self.setEnabled(not self._session.node_method_running())
+
+    def _invoke(self, node: NodeId, name: str) -> None:
+        if self._session.invoke_node_method(node, name):
+            self.setEnabled(False)
+            self._message.setText(f"Running {name.replace('_', ' ')}…")
+            self._message.show()
+
+    @Slot(object, str, object)
+    def _on_finished(self, node: NodeId, name: str, error: BaseException | None) -> None:
+        self.setEnabled(not self._session.node_method_running())
+        if node == self._session.current_node():
+            self._message.setText(str(error) if error else "Done")
+            self._message.show()
+
+
 class EngineView(QWidget):
     _cache_refresh_requested = Signal()
+    _context_changed = Signal()
 
     def __init__(self, session: ExecutionSession, parent=None):
         super().__init__(parent)
@@ -528,6 +620,8 @@ class EngineView(QWidget):
         self._timeslider = FXTimelineSlider(start_frame=1, end_frame=100)
         self._timeslider.set_frame(session.context())
         self._timeslider.frame_changed.connect(session.set_context)
+        self._context_changed.connect(self._refresh_context)
+        session.events.context_changed.connect(lambda _: self._context_changed.emit())
         self._cache_refresh_requested.connect(self._refresh_cached_frames)
         session.events.cached_frames_changed.connect(self._request_cache_refresh)
         session.events.current_node_changed.connect(self._request_cache_refresh)
@@ -546,6 +640,12 @@ class EngineView(QWidget):
 
         self._graphview.setModel(self._graphmodel)
         self._graphview.setSelectionModel(self._selection)
+        inspector = self._graphview.inspector
+        inspector._delegate = StagedInspectorDelegate(inspector)
+        inspector_layout = cast(QVBoxLayout, inspector.layout())
+        inspector_layout.insertWidget(
+            inspector_layout.count() - 1, NodeMethodPanel(session, inspector),
+        )
         self._graphview.nodeRequested.connect(self.open_new_node_dialog)
         self._graphview.linkRequested.connect(self._add_link)
         
@@ -574,6 +674,10 @@ class EngineView(QWidget):
         delete_node_action.setShortcut("Delete")
         delete_node_action.triggered.connect(lambda: self._graphmodel.removeNodes(self._selection.selectedNodes()))
         self.addAction(delete_node_action)
+
+    @Slot()
+    def _refresh_context(self) -> None:
+        self._timeslider.set_frame(self._session.context(), emit=False)
 
     def _request_cache_refresh(self) -> None:
         # Session notifications may arrive on the execution thread.

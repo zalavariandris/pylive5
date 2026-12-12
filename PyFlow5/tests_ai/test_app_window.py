@@ -293,6 +293,67 @@ def test_session_preserves_external_change_baseline(make_window: Callable, tmp_p
         restored.save()
 
 
+@pytest.mark.parametrize("scenario", ["reload", "decline", "invalid", "unchanged", "missing"])
+def test_session_startup_resolves_changed_file(
+    make_window: Callable[..., AppWindow],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+) -> None:
+    path = tmp_path / "graph.json"
+    write_graph(path)
+    window = make_window(use_session=True)
+    assert window.openDocument(path)
+    document = window.currentDocumentWindow().document()
+    original_stamp = document.fileStat()
+    recovered_script = "def operation(): return 42\n# recovered unsaved edit\n"
+    document.script_document.setPlainText(recovered_script)
+    assert window.close()
+
+    disk_script = "def operation(): return 12345\n# saved on disk\n"
+    if scenario in {"reload", "decline"}:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["script"]["source"] = disk_script
+        path.write_text(json.dumps(data), encoding="utf-8")
+    elif scenario == "invalid":
+        path.write_text("invalid JSON", encoding="utf-8")
+    elif scenario == "missing":
+        path.unlink()
+
+    question = Mock(return_value=(
+        QMessageBox.StandardButton.No if scenario == "decline"
+        else QMessageBox.StandardButton.Yes
+    ))
+    warning = Mock()
+    monkeypatch.setattr(QMessageBox, "question", question)
+    monkeypatch.setattr(QMessageBox, "warning", warning)
+
+    restored = make_window(use_session=True).currentDocumentWindow().document()
+    assert restored.filePath() == path
+    if scenario in {"unchanged", "missing"}:
+        question.assert_not_called()
+    else:
+        question.assert_called_once()
+        assert question.call_args.args[-1] == QMessageBox.StandardButton.No
+
+    if scenario == "reload":
+        assert restored.script_document.toPlainText() == disk_script
+        assert not restored.isModified()
+        assert restored.fileStat() == document_module.FileStamp.fromStat(path.stat())
+    else:
+        assert restored.script_document.toPlainText() == recovered_script
+        assert restored.isModified()
+        assert restored.fileStat() == original_stamp
+        if scenario in {"decline", "invalid"}:
+            with pytest.raises(FileChangedError):
+                restored.save()
+
+    if scenario == "invalid":
+        warning.assert_called_once()
+    else:
+        warning.assert_not_called()
+
+
 @pytest.mark.parametrize("close_anyway", [False, True])
 def test_session_failure_preserves_previous_snapshot(
     make_window: Callable, monkeypatch: pytest.MonkeyPatch, close_anyway: bool,
