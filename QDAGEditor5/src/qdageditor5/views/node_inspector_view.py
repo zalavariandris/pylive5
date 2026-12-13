@@ -2,10 +2,13 @@ from typing import Callable, cast, Any
 from bidict import bidict
 
 from qtpy.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
     QFormLayout, 
     QFrame, 
     QGraphicsColorizeEffect,
     QLabel,
+    QLineEdit,
     QMenu,
     QStackedWidget, 
     QVBoxLayout, 
@@ -31,6 +34,76 @@ from myqtx.widgets import QHLine, QHeading
 from ..models.abstract_dag_model import AbstractDAGModel, NodeName, InletName
 from ..models.graph_selection_model import GraphSelectionModel
 from ..views.node_inspector_delegate import NodeInspectorDelegate
+
+
+class QExpressionDialog(QDialog):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        namespace: dict | None = None,
+    ):
+        super().__init__(parent)
+
+        self.setWindowTitle("Set by Expression")
+        self.resize(450, 120)
+
+        self._namespace = namespace if namespace is not None else {}
+        self._value = None
+
+        self._editor = QLineEdit()
+        self._editor.setPlaceholderText("Enter a Python expression...")
+
+        self._preview = QLabel()
+        self._preview.setWordWrap(True)
+        self._preview.setTextFormat(Qt.TextFormat.PlainText)
+
+        self._buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+
+        self._buttons.accepted.connect(self.accept)
+        self._buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self._editor)
+        layout.addWidget(self._preview)
+        layout.addWidget(self._buttons)
+
+        self._editor.textChanged.connect(self._evaluate)
+        self._evaluate(self._editor.text())
+
+    def _evaluate(self, expression: str):
+        ok = self._buttons.button(
+            QDialogButtonBox.StandardButton.Ok
+        )
+
+        ok.setEnabled(False)
+        self._value = None
+
+        if not expression.strip():
+            self._preview.setText("Enter an expression")
+            return
+
+        try:
+            value = eval(expression, self._namespace)
+            preview = repr(value)
+        except Exception as error:
+            self._preview.setText(
+                f"{type(error).__name__}: {error}"
+            )
+            self._preview.setStyleSheet("color: #e05252;")
+        else:
+            self._value = value
+            self._preview.setText(preview)
+            self._preview.setStyleSheet("")
+            ok.setEnabled(True)
+
+    def value(self) -> object:
+        return self._value
+
+    def expression(self) -> str:
+        return self._editor.text()
 
 
 class NodeInspectorView(QFrame):
@@ -326,6 +399,28 @@ class NodeInspectorView(QFrame):
                 self._model.removeLinks(links)
             disconnect_action.triggered.connect(disconnect_inlet)
             menu.addAction(disconnect_action)
+
+            # set by expression
+            set_expression_action = QAction("Set by Expression", menu)
+
+            def set_inlet_by_expression():
+                dialog = QExpressionDialog(
+                    parent=menu.parentWidget(),
+                    namespace=globals().copy(),
+                )
+                dialog.setWindowTitle(f"Set Expression for {inlet_name}")
+
+                if dialog.exec() == QDialog.DialogCode.Accepted:
+                    assert self._model is not None
+                    self._model.setInletData(
+                        node_name,
+                        inlet_name,
+                        dialog.value(),
+                        Qt.ItemDataRole.EditRole,
+                    )
+
+            set_expression_action.triggered.connect(set_inlet_by_expression)
+            menu.addAction(set_expression_action)
 
             # show context menu
             event.accept()

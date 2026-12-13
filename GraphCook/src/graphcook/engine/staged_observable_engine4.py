@@ -1,5 +1,6 @@
 from __future__ import annotations
 import ast
+import pathlib
 import sys
 import time
 from collections import OrderedDict
@@ -672,6 +673,7 @@ class SessionEvents(SignalGroup):
     # Selection: controls evaluation/display without modifying the document.
     current_node_changed = Signal()
     context_changed = Signal(int)
+
 
 
 class ExecutionSession(Thread):

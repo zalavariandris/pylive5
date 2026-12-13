@@ -532,14 +532,29 @@ class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
 
 import pathlib
 from myqtx.widgets.qpathedit import QPathEdit
+from myqtx.widgets.points_editor import PointsEditor
 class StagedInspectorDelegate(NodeInspectorDelegate):
     """Show generated dictionary inputs as a read-only summary."""
     def createEditor(self, model:AbstractDAGModel, node: NodeName, inlet: InletName) -> QWidget:
+
         datatype = self._datatype(model, node, inlet)
-        print(f"create editor for {node} {inlet} {datatype}")
         value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
+        print(f"create editor for {node!r}, inlet {inlet!r}, value {value!r}")
         if isinstance(value, pathlib.Path):
             return QPathEdit()
+
+        # corners
+        if (
+            isinstance(value, tuple)
+            and len(value) == 4
+            and all(
+                isinstance(p, tuple)
+                and len(p) == 2
+                and all(isinstance(c, float) for c in p)
+                for p in value
+            )
+        ):
+            return PointsEditor(points=value)
         
         return super().createEditor(model, node, inlet)
 
@@ -551,11 +566,6 @@ class StagedInspectorDelegate(NodeInspectorDelegate):
             value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
             if isinstance(value, dict):
                 widget.setText("1 key" if len(value) == 1 else f"{len(value)} keys")
-                widget.setToolTip(str(value))
-                return
-
-            if isinstance(value, pathlib.Path):
-                widget.setText(str(value))
                 widget.setToolTip(str(value))
                 return
             
@@ -785,6 +795,44 @@ class EngineView(QWidget):
         self._graphmodel.addLink(source, outlet, target, inlet)
 
 
+def json_encode(value):
+    if isinstance(value, pathlib.Path):
+        return {
+            "__type__": "Path",
+            "value": str(value),
+        }
+
+    if isinstance(value, tuple):
+        return {
+            "__type__": "tuple",
+            "value": [json_encode(v) for v in value],
+        }
+
+    if isinstance(value, list):
+        return [json_encode(v) for v in value]
+
+    if isinstance(value, dict):
+        return {k: json_encode(v) for k, v in value.items()}
+
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+
+    raise TypeError(
+        f"{type(value).__name__} is not JSON serializable"
+    )
+
+
+def json_decode(value):
+    match value.get("__type__"):
+        case "Path":
+            return pathlib.Path(value["value"])
+
+        case "tuple":
+            return tuple(value["value"])
+
+        case _:
+            return value
+
 class MainWindow(AbstractDocumentWindow[ExecutionSession],):
         file_filter = "GraphCook documents (*.cook.json)"
 
@@ -795,7 +843,7 @@ class MainWindow(AbstractDocumentWindow[ExecutionSession],):
             if content is None:
                 session = ExecutionSession(strategy=StagedGraphExecutorStrategy)
             else:
-                data = json.loads(content.decode("utf-8"))
+                data = json.loads(content.decode("utf-8"), object_hook=json_decode)
                 session = ExecutionSession.fromdict(data)
             def mark_modified() -> None:
                 print("mark modified")
@@ -813,9 +861,12 @@ class MainWindow(AbstractDocumentWindow[ExecutionSession],):
             return view
 
         def serializeDocumentModel(self, document: ExecutionSession) -> bytes:
-            data = document.asdict()
+            data = json_encode(document.asdict())
+
             return json.dumps(
-                data, indent=2, ensure_ascii=False
+                data,
+                indent=2,
+                ensure_ascii=False,
             ).encode("utf-8")
 
         def destroyDocumentModel(self, document: ExecutionSession) -> None:

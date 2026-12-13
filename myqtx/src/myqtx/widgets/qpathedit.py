@@ -86,6 +86,14 @@ class QPathEdit(QWidget):
         menu.addAction(action_clear)
         menu.exec(self._lineedit.mapToGlobal(pos))
 
+    path = Property(
+        object,
+        getPath,
+        setPath,
+        notify=pathChanged,
+        user=True,
+    )
+
 
 
 if __name__ == "__main__":

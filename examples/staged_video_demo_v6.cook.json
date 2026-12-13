@@ -1,14 +1,17 @@
 {
   "version": 5,
   "strategy": "StagedGraphExecutorStrategy",
-  "script": "from collections.abc import Callable, Iterator\nfrom pathlib import Path\n\nimport numpy as np\nfrom vfxops.io import read_image, encode_png\nfrom vfxops.file_sequence import FileSequence\nfrom vfxops.filter import gaussian_blur\nfrom graphcook.engine.staged_observable_engine4 import BaseOperator\n\n\n\ntype Video = Callable[[int], np.ndarray]\n\n\ndef ReadVideo(path: str) -> Video:\n    # Loop the short demo sequence across the timeline.\n    path = Path(path)\n    if not path.is_absolute():\n        for root in (Path.cwd(), *Path.cwd().parents):\n            if (root / path).is_file():\n                path = root / path\n                break\n    seq = FileSequence.from_single_frame(path)\n\n    def render(frame: int) -> np.ndarray:\n        index = seq.first + (frame - 1) % (seq.last - seq.first + 1)\n        return read_image(seq.get_path(index))\n\n    return render\n    \ndef BlurVideo(source, radius:float):\n    def render(frame):\n        img = source(frame)\n        blurred = gaussian_blur(img, radius)\n        return blurred\n    return render\n    \n    \ndef TimeOffset(source, offset:int=0):\n    def render(frame:int):\n        return source(frame+offset)\n    return render\n\n\ndef TimeEcho(source, duration:int=2):\n    def render(frame:int):\n        images = [source(frame+i) for i in range(duration)]\n        return np.mean(images, axis=0)\n    return render\n\ntype Point = tuple[float, float]\ndef CornerPin(\n    source, \n    corners:tuple[Point2D, Point2D, Point2D, Point2D]\n):\n    def render(frame:int):\n        return source(frame)\n    return render\n\nclass Tracker(BaseOperator):\n    def __call__(\n        self,\n        source: Video,\n        tracks: dict | None = None,\n    ) -> Video:\n        saved_tracks = tracks or {}\n\n        def render(frame: int) -> np.ndarray:\n            image = source(frame)\n            offset = saved_tracks.get(str(frame))\n            if offset is None:\n                return image\n            dx, dy = offset\n            return np.roll(image, (dy, dx), axis=(0, 1))\n\n        return render\n\n    def track_forward(self) -> bool:\n        start = self.session.context()\n\n        def tracking(*, source: Video, tracks: dict | None = None) -> Iterator[int]:\n            keys = dict(tracks or {})\n            for frame in range(start, min(start + 10, 101)):\n                height, width = source(frame).shape[:2]\n                dx = round(width * (0.10 + 0.06 * np.sin(frame / 3)))\n                dy = round(height * 0.06 * np.cos(frame / 3))\n                keys[str(frame)] = [dx, dy]\n                self.session.set_attribute(self.node, \"tracks\", keys.copy())\n                self.session.set_context(frame)\n                # yield frame\n\n        return self.session.invoke_action(self.node, tracking)\n\n    def clear_tracks(self) -> None:\n        self.session.set_attribute(self.node, \"tracks\", {})\n\n\nclass WriteVideo(BaseOperator):\n    def __call__(\n        self, source: Video, path: str = \"\", first: int = 1, last: int = 100,\n    ) -> Video:\n        return source\n\n    def write(self) -> bool:\n        def writing(*, source: Video, path: str, first: int, last: int) -> Iterator[int]:\n            if \"{frame\" not in path or not path.lower().endswith(\".png\"):\n                raise ValueError(\"Use a PNG path pattern, for example renders/frame.{frame:04d}.png\")\n            if last < first:\n                raise ValueError(\"Last frame must not be before first frame\")\n            for frame in range(first, last + 1):\n                destination = Path(path.format(frame=frame))\n                destination.parent.mkdir(parents=True, exist_ok=True)\n                destination.write_bytes(encode_png(source(frame)))\n                yield frame\n\n        return self.session.invoke_action(self.node, writing)\n    \n    \nclass GPT:\n    def __init__(self, source: Video, prompt: str = \"\", refs: list | None = None) -> None:\n        self.source = source\n        self.prompt = prompt\n        self.refs = refs\n        \n    def __call__(self, frame: int) -> np.ndarray:\n        image = self.source(frame)\n        return image\n        \n\n",
+  "script": "from collections.abc import Callable, Iterator\nfrom pathlib import Path\n\nimport numpy as np\nfrom vfxops.io import read_image, encode_png\nfrom vfxops.file_sequence import FileSequence\nfrom vfxops.filter import gaussian_blur\nfrom graphcook.engine.staged_observable_engine4 import BaseOperator\n\n\n\ntype Video = Callable[[int], np.ndarray]\n\nfrom pathlib import Path\ndef ReadVideo(path: Path) -> Video:\n    # Loop the short demo sequence across the timeline.\n    path = Path(path)\n    if not path.is_absolute():\n        for root in (Path.cwd(), *Path.cwd().parents):\n            if (root / path).is_file():\n                path = root / path\n                break\n    seq = FileSequence.from_single_frame(path)\n\n    def render(frame: int) -> np.ndarray:\n        index = seq.first + (frame - 1) % (seq.last - seq.first + 1)\n        return read_image(seq.get_path(index))\n\n    return render\n    \ndef BlurVideo(source, radius:float):\n    def render(frame):\n        img = source(frame)\n        blurred = gaussian_blur(img, radius)\n        return blurred\n    return render\n    \n    \ndef TimeOffset(source, offset:int=0):\n    def render(frame:int):\n        return source(frame+offset)\n    return render\n\n\ndef TimeEcho(source, duration:int=2):\n    def render(frame:int):\n        images = [source(frame+i) for i in range(duration)]\n        return np.mean(images, axis=0)\n    return render\n\ntype Point2D = tuple[float, float]\ndef CornerPin(\n    source, \n    corners:tuple[Point2D, Point2D, Point2D, Point2D]\n):\n    def render(frame:int):\n        return source(frame)\n    return render\n\nclass Tracker(BaseOperator):\n    def __call__(\n        self,\n        source: Video,\n        tracks: dict | None = None,\n    ) -> Video:\n        saved_tracks = tracks or {}\n\n        def render(frame: int) -> np.ndarray:\n            image = source(frame)\n            offset = saved_tracks.get(str(frame))\n            if offset is None:\n                return image\n            dx, dy = offset\n            return np.roll(image, (dy, dx), axis=(0, 1))\n\n        return render\n\n    def track_forward(self) -> bool:\n        start = self.session.context()\n\n        def tracking(*, source: Video, tracks: dict | None = None) -> Iterator[int]:\n            keys = dict(tracks or {})\n            for frame in range(start, min(start + 10, 101)):\n                height, width = source(frame).shape[:2]\n                dx = round(width * (0.10 + 0.06 * np.sin(frame / 3)))\n                dy = round(height * 0.06 * np.cos(frame / 3))\n                keys[str(frame)] = [dx, dy]\n                self.session.set_attribute(self.node, \"tracks\", keys.copy())\n                self.session.set_context(frame)\n                # yield frame\n\n        return self.session.invoke_action(self.node, tracking)\n\n    def clear_tracks(self) -> None:\n        self.session.set_attribute(self.node, \"tracks\", {})\n\n\nclass WriteVideo(BaseOperator):\n    def __call__(\n        self, source: Video, path: str = \"\", first: int = 1, last: int = 100,\n    ) -> Video:\n        return source\n\n    def write(self) -> bool:\n        def writing(*, source: Video, path: str, first: int, last: int) -> Iterator[int]:\n            if \"{frame\" not in path or not path.lower().endswith(\".png\"):\n                raise ValueError(\"Use a PNG path pattern, for example renders/frame.{frame:04d}.png\")\n            if last < first:\n                raise ValueError(\"Last frame must not be before first frame\")\n            for frame in range(first, last + 1):\n                destination = Path(path.format(frame=frame))\n                destination.parent.mkdir(parents=True, exist_ok=True)\n                destination.write_bytes(encode_png(source(frame)))\n                yield frame\n\n        return self.session.invoke_action(self.node, writing)\n    \n    \nclass GPT:\n    def __init__(self, source: Video, prompt: str = \"\", refs: list | None = None) -> None:\n        self.source = source\n        self.prompt = prompt\n        self.refs = refs\n        \n    def __call__(self, frame: int) -> np.ndarray:\n        image = self.source(frame)\n        return image\n        \n\n",
   "graph": {
     "nodes": {
       "Emerald Horse": {
         "__operator__": "ReadVideo",
         "path": {
           "type": "literal",
-          "value": "assets/SMPTE_Color_Bars_animation/SMPTE_Color_Bars_animation_00000.png"
+          "value": {
+            "__type__": "Path",
+            "value": "C:\\Users\\and\\Documents\\GitHub\\pylive5\\assets\\SMPTE_Color_Bars_animation\\SMPTE_Color_Bars_animation_00000.png"
+          }
         }
       },
       "Tracker": {
@@ -200,6 +203,42 @@
       },
       "Magenta Clam": {
         "__operator__": "CornerPin",
+        "corners": {
+          "type": "literal",
+          "value": {
+            "__type__": "tuple",
+            "value": [
+              {
+                "__type__": "tuple",
+                "value": [
+                  -1.0,
+                  -1.0
+                ]
+              },
+              {
+                "__type__": "tuple",
+                "value": [
+                  1.0,
+                  -1.0
+                ]
+              },
+              {
+                "__type__": "tuple",
+                "value": [
+                  1.0,
+                  1.0
+                ]
+              },
+              {
+                "__type__": "tuple",
+                "value": [
+                  -1.0,
+                  1.0
+                ]
+              }
+            ]
+          }
+        },
         "source": {
           "type": "link",
           "value": "Emerald Horse"
