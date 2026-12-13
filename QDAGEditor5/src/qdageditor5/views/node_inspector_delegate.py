@@ -75,7 +75,7 @@ class NodeInspectorDelegate(QObject):
         if editor is None:
             if datatype is None:
                 reason = "unset · unknown type"
-                details = "No value is assigned, and no input type could be determined."
+                details = f"No value is assigned, and no input type could be determined for {datatype!r}"
             else:
                 type_name = getattr(datatype, "__name__", str(datatype))
                 reason = f"No editor for: {type_name!r}"

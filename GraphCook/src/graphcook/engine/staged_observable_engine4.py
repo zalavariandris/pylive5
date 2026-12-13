@@ -1,16 +1,16 @@
 from __future__ import annotations
+import ast
 import sys
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
 from types import ModuleType
-from typing import Callable, Iterable, Mapping, Self, TypedDict, Any
+from typing import Callable, ClassVar, Iterable, Mapping, Self, TypedDict, Any
 from threading import Event, Thread, Lock, current_thread
 import inspect
 from dataclasses import dataclass, field
 
 from myutils.relations import ManyToOneRelation
-from myutils.source_diff import ast_functions_diff
 import networkx as nx
 from psygnal import Signal, SignalGroup
 from ..core.graph import GraphProtocol, Link
@@ -30,8 +30,13 @@ EMPTY = inspect.Parameter.empty
 OPERATOR_ATTRIBUTE = "__operator__"
 
 
-class nodemethod(staticmethod):
-    """Expose a static method to the inspector as (session, node, ctx, *, ...inputs)."""
+def _public_operator_methods(operator_class: type) -> tuple[str, ...]:
+    """Discover ordinary methods without evaluating properties or other descriptors."""
+    return tuple(
+        name for name, descriptor in inspect.getmembers_static(operator_class)
+        if not name.startswith("_") and name != "signature"
+        and (inspect.isfunction(descriptor) or isinstance(descriptor, (staticmethod, classmethod)))
+    )
 
 
 ############
@@ -49,8 +54,8 @@ def __simple_execute_script(script: str) -> dict[str, Callable]:
     }
     return new_functions
 
-def _execute_script(script: str, *, name: str = "<script>") -> dict[str, Callable]:
-    """Run a script and collect the callables it exposes as operators.
+def _execute_script(script: str, *, name: str = "<script>") -> dict[str, type[BaseOperator]]:
+    """Run a script and normalize its exported callables to operator classes.
 
     With `__all__`, exactly the listed names are exposed. Without it, the
     public callables defined in the script itself are exposed.
@@ -61,7 +66,6 @@ def _execute_script(script: str, *, name: str = "<script>") -> dict[str, Callabl
     module = ModuleType(name)
     module.__package__ = ""
     namespace: dict[str, Any] = module.__dict__
-    namespace["nodemethod"] = nodemethod
     exec(compile(script, name, "exec"), namespace)
 
     callables = {key: value for key, value in namespace.items() if callable(value)}
@@ -69,15 +73,21 @@ def _execute_script(script: str, *, name: str = "<script>") -> dict[str, Callabl
     if "__all__" in namespace:
         _validate_exported_names(namespace)
         exported = set(namespace["__all__"])
-        return {key: value for key, value in callables.items() if key in exported}
+        selected = {key: value for key, value in callables.items() if key in exported}
     else:
-        return {
+        selected = {
             key: value
             for key, value in callables.items()
             if isinstance(key, str)
             and not key.startswith("_")
             and getattr(value, "__module__", None) == name
         }
+    # Keep the script namespace untouched: functions can still call one another.
+    return {
+        key: value if inspect.isclass(value) and issubclass(value, BaseOperator)
+        else operator_function(value)
+        for key, value in selected.items()
+    }
 
 def _validate_exported_names(namespace: Mapping[str, Any]) -> None:
     """Return exported names used by `__all__`. """
@@ -115,12 +125,12 @@ class OperatorSignature:
     name: str
     inlets: dict[str, InletSignature] # todo: move this to the operator's signature
     revision: int
-    node_methods: tuple[str, ...] = ()
+    actions: tuple[str, ...] = ()
 
     @staticmethod
     def from_func(func: Callable[..., Any], revision: int) -> "OperatorSignature":
         from inspect import signature
-        sig = signature(func, eval_str=False)
+        sig = signature(func, eval_str=True)
         inlets = {
             name: InletSignature(
                 annotation=param.annotation, 
@@ -128,13 +138,100 @@ class OperatorSignature:
             )
             for name, param in sig.parameters.items()
         }
-        methods = tuple(
-            name for name, descriptor in inspect.getmembers_static(func)
-            if isinstance(descriptor, nodemethod)
-        ) if inspect.isclass(func) else ()
-        return OperatorSignature(func.__name__, inlets, revision, methods)
+        return OperatorSignature(
+            getattr(func, "__name__", type(func).__name__), inlets, revision,
+        )
 
 
+
+class BaseOperator:
+    """One runtime instance per node; publish persistent edits through session."""
+
+    def __init__(self, session: ExecutionSession, node: NodeId) -> None:
+        self.session = session
+        self.node = node
+
+    def __call__(self, source: Any, **kwargs: Any) -> Any:
+        return source
+
+    @classmethod
+    def signature(cls) -> OperatorSignature:
+        parameters = tuple(inspect.signature(cls.__call__).parameters.values())[1:]
+        inlets = {
+            param.name: InletSignature(param.annotation, param.default)
+            for param in parameters
+            if param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+        }
+        return OperatorSignature(
+            cls.__name__, inlets, revision=0, actions=_public_operator_methods(cls),
+        )
+
+
+class OperatorFunction(BaseOperator):
+    _function: ClassVar[Callable[..., Any]]
+
+    @classmethod
+    def signature(cls) -> OperatorSignature:
+        signature = OperatorSignature.from_func(cls._function, revision=0)
+        return OperatorSignature(
+            signature.name, signature.inlets, signature.revision,
+            actions=_public_operator_methods(cls),
+        )
+
+    def __call__(self, **kwargs: Any) -> Any:
+        return self.__class__._function(**kwargs)
+
+
+def operator_function(func: Callable[..., Any]) -> type[OperatorFunction]:
+    """Adapt a callable to a node-owned operator without invoking it."""
+    class WrappedOperator(OperatorFunction):
+        _function = staticmethod(func)
+
+    WrappedOperator.__name__ = getattr(func, "__name__", type(func).__name__)
+    WrappedOperator.__qualname__ = getattr(func, "__qualname__", WrappedOperator.__name__)
+    WrappedOperator.__module__ = getattr(func, "__module__", type(func).__module__)
+    WrappedOperator.__doc__ = func.__doc__
+    return WrappedOperator
+
+
+def _unchanged_definitions(before: str, after: str) -> set[str]:
+    """Compare complete classes/functions and their named Python dependencies.
+
+    Module-level changes conservatively replace all instances. Dynamic Python
+    dependencies cannot be inferred completely from source alone.
+    """
+    def collect(source: str) -> tuple[dict[str, list[ast.AST]], list[str]]:
+        definitions: dict[str, list[ast.AST]] = {}
+        statements: list[str] = []
+        for statement in ast.parse(source).body:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                definitions.setdefault(statement.name, []).append(statement)
+            else:
+                statements.append(ast.dump(statement, include_attributes=False))
+        return definitions, statements
+
+    old, old_statements = collect(before)
+    new, new_statements = collect(after)
+    if old_statements != new_statements:
+        return set()
+    changed = {
+        name for name in old.keys() | new.keys()
+        if [ast.dump(item, include_attributes=False) for item in old.get(name, [])]
+        != [ast.dump(item, include_attributes=False) for item in new.get(name, [])]
+    }
+    dependencies = {
+        name: {
+            child.id for definition in definitions for child in ast.walk(definition)
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)
+        }
+        for name, definitions in new.items()
+    }
+    while affected := {
+        name for name, names in dependencies.items()
+        if name not in changed and names & changed
+    }:
+        changed.update(affected)
+    return new.keys() - changed
 
 ##############
 # GRAPH SPEC #
@@ -151,7 +248,7 @@ type NodeStatus = ExecutionStatus[Any]
 
 
 class NodeSpec:
-    def __init__(self, __operator__: OperatorHandle, kwargs: dict[str, Any]|None=None) -> None:
+    def __init__(self, __operator__: OperatorHandle | None, kwargs: dict[str, Any]|None=None) -> None:
         self.__operator__ = __operator__
         self.kwargs = kwargs or dict()
 
@@ -164,7 +261,7 @@ class NodeSpec:
     def __contains__(self, key: str) -> bool:
         return key in self.kwargs
 
-    def operator(self) -> OperatorHandle:
+    def operator(self) -> OperatorHandle | None:
         return self.__operator__
 
 
@@ -178,8 +275,9 @@ else:
 # EXECUTOR #
 ############
 class ExecutionNode(TypedDict):
-    __operator__: Callable # todo rename to func
+    __operator__: Callable | None
     kwargs: dict[str, Any]
+    operator_error: BaseException | None
 
 if TYPE_CHECKING:
     ExecutionGraphPlan = nx.MultiDiGraph[NodeId, dict[str, ExecutionNode]]
@@ -205,9 +303,11 @@ type FrameKey = tuple[NodeId, VideoContext]
 
 
 @dataclass
-class _NodeMethodCall:
+class _ActionCall:
     node: NodeId
+    function: Callable[..., Any]
     name: str
+    operator: BaseOperator
     ctx: VideoContext
     graph_revision: int
     script_revision: int
@@ -332,13 +432,13 @@ class StagedGraphExecutorStrategy:
                 inputs[inlet] = pipeline[source]
         return inputs
 
-    def method_inputs(
-        self, graph: ExecutionGraphPlan, node: NodeId, method: Callable,
+    def action_inputs(
+        self, graph: ExecutionGraphPlan, node: NodeId, action: Callable[..., Any],
         ctx: VideoContext, batch: FrameBatch,
     ) -> dict[str, Any]:
-        # The first three arguments are supplied by the session. A method such
-        # as clear_tracks() needs no pipeline, even if an input is broken.
-        params = tuple(inspect.signature(method).parameters.values())[3:]
+        # Bound methods already exclude self; inline functions need no special case.
+        # An action with no inputs needs no upstream pipeline.
+        params = tuple(inspect.signature(action).parameters.values())
         names = None if any(p.kind == p.VAR_KEYWORD for p in params) else {
             p.name for p in params if p.kind in (p.KEYWORD_ONLY, p.POSITIONAL_OR_KEYWORD)
         }
@@ -352,7 +452,11 @@ class StagedGraphExecutorStrategy:
         inputs = self.resolve_inputs(graph, node, pipeline, names)
         # A literal may be omitted when the operator supplies its default.
         operator = graph.nodes[node]["__operator__"]
-        for key, param in inspect.signature(operator).parameters.items():
+        parameters = (
+            type(operator).signature().inlets if isinstance(operator, BaseOperator)
+            else inspect.signature(operator).parameters
+        )
+        for key, param in parameters.items():
             if (names is None or key in names) and param.default is not EMPTY:
                 inputs.setdefault(key, param.default)
         return inputs
@@ -384,7 +488,11 @@ class StagedGraphExecutorStrategy:
             kwargs = self.resolve_inputs(graph, node, pipeline)
 
             try:
+                if error := data.get("operator_error"):
+                    raise error
                 operator = data["__operator__"]
+                if operator is None:
+                    raise RuntimeError(f"Operator for node {node.id!r} is not available")
                 processor: Processor = operator(**kwargs)
 
             except Exception as exc:
@@ -440,17 +548,18 @@ class StagedGraphExecutorStrategy:
 
 def _prepare_graph(
     graph_spec: nx.MultiDiGraph[NodeId, Any],
-    catalog: dict[OperatorHandle, Callable]
+    instances: Mapping[NodeId, BaseOperator],
+    errors: Mapping[NodeId, BaseException],
 ) -> ExecutionGraphPlan:
-    """"""
+    """Snapshot inputs and references to existing per-node operator instances."""
     execution_graph: ExecutionGraphPlan = nx.MultiDiGraph()
     for node_id, data in graph_spec.nodes(data=True):
         spec = data['spec']
-        operator_handle: OperatorHandle = spec.__operator__
         execution_graph.add_node(
             node_id,
-            __operator__=catalog.get(operator_handle),
-            kwargs=dict(spec.kwargs)
+            __operator__=instances.get(node_id),
+            kwargs=dict(spec.kwargs),
+            operator_error=errors.get(node_id),
         )
     for source, target, key in graph_spec.edges(keys=True):
         execution_graph.add_edge(source, target, key=key)
@@ -555,7 +664,10 @@ class SessionEvents(SignalGroup):
     script_status_changed = Signal(object) # new status
     node_status_changed = Signal(frozenset) # affected node IDs
     cached_frames_changed = Signal(frozenset) # nodes whose frame sets changed
-    node_method_finished = Signal(object, str, object)  # node, name, exception or None
+    operator_instances_changed = Signal(frozenset)
+    action_started = Signal(object, str)  # node, callable name
+    action_progress = Signal(object, str, object)  # node, callable name, yielded value
+    action_finished = Signal(object, str, object)  # node, callable name, exception or None
 
     # Selection: controls evaluation/display without modifying the document.
     current_node_changed = Signal()
@@ -593,17 +705,21 @@ class ExecutionSession(Thread):
             spec = node_data['spec']
             if operator := spec.__operator__:
                 self._operators_index.set(node, operator)
-        
+
         # Execution state
         self._script_status: NodeStatus = DirtyStatus()
         self._script_revision: int = 0
         self._graph_revision: int = 0
         self._execution_revision: int = 0
-        self._operator_catalog: dict[OperatorHandle, OperatorSignature] = {}
+        self._operator_catalog: dict[OperatorHandle, type[BaseOperator]] = {}
+        self._operator_signatures: dict[OperatorHandle, OperatorSignature] = {}
+        self._operator_instances: dict[NodeId, BaseOperator] = {}
+        self._dirty_operators: set[NodeId] = set(self._graph.nodes)
+        self._operator_errors: dict[NodeId, BaseException] = {}
         
         self._node_status: dict[NodeId, NodeStatus] = {}
         self._executor = strategy()
-        self._method: _NodeMethodCall | None = None
+        self._current_action_call: _ActionCall | None = None
 
         # Selection
         self._current_node: NodeId | None = None
@@ -726,15 +842,16 @@ class ExecutionSession(Thread):
 
     def operator_signature(self, op: OperatorHandle) -> OperatorSignature | None:
         with self._lock:
-            signature = self._operator_catalog.get(op)
+            signature = self._operator_signatures.get(op)
             if signature is None:
                 return None
             return OperatorSignature(
-                signature.name, dict(signature.inlets), signature.revision, signature.node_methods,
+                signature.name, dict(signature.inlets), signature.revision, signature.actions,
             )
 
     def _update_operator_catalog(
         self,
+        new_classes: dict[OperatorHandle, type[BaseOperator]],
         new_signatures: dict[OperatorHandle, OperatorSignature],
     ) -> tuple[
         frozenset[OperatorHandle],
@@ -742,7 +859,7 @@ class ExecutionSession(Thread):
         frozenset[OperatorHandle],
     ]:
         """Update catalog state. Caller must hold self._lock."""
-        previous = self._operator_catalog
+        previous = self._operator_signatures
         added = frozenset(new_signatures.keys() - previous.keys())
         removed = frozenset(previous.keys() - new_signatures.keys())
         updated = frozenset(
@@ -751,7 +868,8 @@ class ExecutionSession(Thread):
             if new_signatures[operator] != previous[operator]
         )
 
-        self._operator_catalog = dict(new_signatures)
+        self._operator_catalog = dict(new_classes)
+        self._operator_signatures = dict(new_signatures)
         return added, removed, updated
 
     """ Graph
@@ -766,6 +884,7 @@ class ExecutionSession(Thread):
             if node in self._graph:
                 raise ValueError(f"Node already exists: {node!r}")
             self._graph.add_node(node, spec=NodeSpec(__operator__=operator))
+            self._dirty_operators.add(node)
             if operator is not None:
                 self._operators_index.set(node, operator)
             changes = self._invalidate_nodes(node)
@@ -783,6 +902,9 @@ class ExecutionSession(Thread):
             if op := self._graph.nodes[node]["spec"].__operator__:
                 self._operators_index.delete(node, op)
             self._graph.remove_node(node)
+            self._operator_instances.pop(node, None)
+            self._operator_errors.pop(node, None)
+            self._dirty_operators.discard(node)
             self._node_status.pop(node, None)
             evicted = self._executor.invalidate(node)
             selection_changed = self._current_node == node
@@ -870,7 +992,7 @@ class ExecutionSession(Thread):
     def set_attribute(self, node: NodeId, key: str, value: Any) -> None:
         assert value is not inspect._empty
         with self._lock:
-            call = self._method_edit_locked()
+            call = self._action_edit_locked()
             node_config = self._graph.nodes[node]
             kwargs = dict(node_config["spec"].kwargs)
             kwargs[key] = value
@@ -883,7 +1005,7 @@ class ExecutionSession(Thread):
 
     def unset_attribute(self, node: NodeId, key: str) -> None:
         with self._lock:
-            call = self._method_edit_locked()
+            call = self._action_edit_locked()
             node_config = self._graph.nodes[node]
             if key not in node_config["spec"].kwargs:
                 return
@@ -914,49 +1036,126 @@ class ExecutionSession(Thread):
             for node in self._operators_index.children_of(op)
         }
 
-    def node_methods(self, node: NodeId) -> tuple[str, ...]:
+    """ Operator method """
+    def operator_actions(self, node: NodeId) -> tuple[str, ...]:
         with self._lock:
-            return self._node_methods_locked(node)
+            return self._actions_locked(node)
 
-    def _node_methods_locked(self, node: NodeId) -> tuple[str, ...]:
+    def _actions_locked(self, node: NodeId) -> tuple[str, ...]:
         if node not in self._graph or not isinstance(self._script_status, SucceededStatus):
             return ()
         handle = self._graph.nodes[node]["spec"].operator()
-        signature = self._operator_catalog.get(handle)
-        return signature.node_methods if signature else ()
+        signature = self._operator_signatures.get(handle)
+        return signature.actions if signature else ()
 
-    def node_method_running(self) -> bool:
+    def action_running(self) -> bool:
         with self._lock:
-            return self._method is not None
+            return self._current_action_call is not None
 
-    def invoke_node_method(self, node: NodeId, name: str) -> bool:
-        """Schedule one inspector action on the session thread at the current frame."""
+    def operator_method(self, node: NodeId, name: str) -> Callable[..., Any] | None:
+        """Return a public bound method for ordinary, caller-thread invocation."""
         with self._lock:
             if (
-                self._method is not None or self._stop_event.is_set()
-                or name not in self._node_methods_locked(node)
+                self._stop_event.is_set() or node in self._dirty_operators
+                or name not in self._actions_locked(node)
+            ):
+                return None
+            operator = self._operator_instances.get(node)
+        if operator is None:
+            return None
+        method = getattr(operator, name, None)
+        return method if callable(method) else None
+
+    def invoke_action(self, node: NodeId, action: Callable[..., Any]) -> bool:
+        """Submit a callable for worker-side input resolution and execution.
+
+        One pending/running action is allowed. Submission never executes user code.
+        Generator yields are progress values; plain callables run until they return.
+        """
+        if not callable(action):
+            raise TypeError("An action must be callable")
+        name = getattr(action, "__name__", type(action).__name__)
+        bound_owner = action.__self__ if inspect.ismethod(action) else None
+        with self._lock:
+            if (
+                self._current_action_call is not None or self._stop_event.is_set()
+                or not isinstance(self._script_status, SucceededStatus)
+                or node in self._dirty_operators or node not in self._operator_instances
             ):
                 return False
-            self._method = _NodeMethodCall(
-                node, name, self._context, self._graph_revision, self._script_revision,
+            operator = self._operator_instances[node]
+            if isinstance(bound_owner, BaseOperator) and bound_owner is not operator:
+                return False
+            self._current_action_call = _ActionCall(
+                node, action, name, operator, self._context,
+                self._graph_revision, self._script_revision,
             )
             return True
 
-    def _check_method_locked(self, call: _NodeMethodCall) -> None:
+    def _check_action_locked(self, call: _ActionCall) -> None:
         if (
             self._stop_event.is_set()
             or call.script_revision != self._script_revision
             or call.graph_revision != self._graph_revision
+            or self._operator_instances.get(call.node) is not call.operator
         ):
-            raise RuntimeError("Node method interrupted by a document edit or session shutdown")
+            raise RuntimeError("Action interrupted by a document edit or session shutdown")
 
-    def _method_edit_locked(self) -> _NodeMethodCall | None:
+    def _action_edit_locked(self) -> _ActionCall | None:
         # A generator can commit multiple times. Only its own writes advance
         # its revision. An intervening GUI edit must win, even mid-step.
-        if current_thread() is self and self._method is not None:
-            self._check_method_locked(self._method)
-            return self._method
+        if current_thread() is self and self._current_action_call is not None:
+            self._check_action_locked(self._current_action_call)
+            return self._current_action_call
         return None
+
+    def _run_operator_action(self, call: _ActionCall) -> None:
+        """Run the submitted callable exclusively; yields report progress, not previews."""
+        error: BaseException | None = None
+        steps: Iterator[Any] | None = None
+        try:
+            with self._lock:
+                self._check_action_locked(call)
+                graph = _prepare_graph(self._graph, self._operator_instances, self._operator_errors)
+                batch = self._executor.snapshot()
+            self.events.action_started.emit(call.node, call.name)
+            inputs = self._executor.action_inputs(
+                graph, call.node, call.function, call.ctx, batch,
+            )
+            with self._lock:
+                self._check_action_locked(call)
+            result = call.function(**inputs)
+            if inspect.iscoroutine(result):
+                result.close()
+                raise TypeError("Actions must be synchronous callables or iterators")
+            steps = result if isinstance(result, Iterator) else iter(())
+            done = object()
+            while True:
+                with self._lock:
+                    self._check_action_locked(call)
+                step = next(steps, done)
+                with self._lock:
+                    self._check_action_locked(call)
+                if step is done:
+                    break
+                self.events.action_progress.emit(call.node, call.name, step)
+                # Samples belong to this action's input snapshot. Do not publish
+                # them into caches that its own attribute edits may invalidate.
+                batch.computed.clear()
+        except BaseException as exc:
+            error = exc
+        finally:
+            # Run generator cleanup even when a revision check interrupts the job.
+            close = getattr(steps, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except BaseException as exc:
+                    if error is None:
+                        error = exc
+            with self._lock:
+                self._current_action_call = None
+            self.events.action_finished.emit(call.node, call.name, error)
 
     """ context """
     def context(self) -> VideoContext:
@@ -1037,10 +1236,66 @@ class ExecutionSession(Thread):
         # Start the execution thread for the graph engine
         super().start()
 
+    def _instantiate_operators(self, script_revision: int | None) -> bool:
+        """Construct on the worker, installing only results that are still current."""
+        with self._lock:
+            if (
+                script_revision != self._script_revision
+                or not isinstance(self._script_status, SucceededStatus)
+                or self._stop_event.is_set()
+            ):
+                return False
+            pending = tuple(self._dirty_operators)
+
+        for node in pending:
+            with self._lock:
+                if script_revision != self._script_revision or self._stop_event.is_set():
+                    return False
+                if node not in self._graph or node not in self._dirty_operators:
+                    continue
+                spec = self._graph.nodes[node]["spec"]
+                handle = spec.operator()
+                operator_class = self._operator_catalog.get(handle)
+
+            instance: BaseOperator | None = None
+            error: BaseException | None = None
+            try:
+                if operator_class is None:
+                    name = handle.name if handle is not None else "<unassigned>"
+                    raise LookupError(f"Operator {name!r} is not available")
+                # Constructors are user code; they must never hold the session lock.
+                instance = operator_class(self, node)
+            except BaseException as exc:
+                error = exc
+
+            with self._lock:
+                if script_revision != self._script_revision or self._stop_event.is_set():
+                    return False
+                if (
+                    node not in self._graph
+                    or self._graph.nodes[node]["spec"] is not spec
+                    or self._operator_catalog.get(handle) is not operator_class
+                ):
+                    continue
+                self._dirty_operators.discard(node)
+                self._operator_instances.pop(node, None)
+                self._operator_errors.pop(node, None)
+                if error is not None:
+                    self._operator_errors[node] = error
+                    self._node_status[node] = FailedStatus(reason=error)
+                else:
+                    assert instance is not None
+                    self._operator_instances[node] = instance
+            self.events.operator_instances_changed.emit(frozenset({node}))
+            if error is not None:
+                self.events.node_status_changed.emit(frozenset({node}))
+
+        with self._lock:
+            return not self._dirty_operators
+
     def run(self)->None:
         """ runs on the background thread and executes operators as needed """
         delay = 0.0
-        operators_cache: dict[OperatorHandle, Callable] = {}
         loaded_script: str = ""
         loaded_script_revision: int | None = None
 
@@ -1048,26 +1303,32 @@ class ExecutionSession(Thread):
         print("Starting engine run loop")
 
         while not self._stop_event.wait(delay): # 
-            # EXECUTE OPERATORS
+            with self._lock:
+                call = self._current_action_call
+            if call is not None:
+                self._run_operator_action(call)
+                continue
+
+            # EXECUTE Script
             with self._lock:
                 script_is_dirty = isinstance(self._script_status, DirtyStatus)
                 script_snapshot = self._script
                 script_revision = self._script_revision
+
             if script_is_dirty: # TODO: consider using a threading.Event instead of repedatly checking the flag
                 print("Executing script...")
                 begin = time.perf_counter()
                 try:
-                    new_functions: dict[str, Callable] = _execute_script(script_snapshot)
-                    changes = ast_functions_diff(loaded_script, script_snapshot)
-                    new_operators_cache = {
-                        OperatorHandle(name): func 
-                        for name, func in new_functions.items()
+                    new_classes = {
+                        OperatorHandle(name): operator_class
+                        for name, operator_class in _execute_script(script_snapshot).items()
+                    }
+                    unchanged = _unchanged_definitions(loaded_script, script_snapshot)
+                    new_signatures = {
+                        handle: operator_class.signature()
+                        for handle, operator_class in new_classes.items()
                     }
 
-                    new_signatures = {
-                        handle: OperatorSignature.from_func(func, revision=-1)
-                        for handle, func in new_operators_cache.items()
-                    }
                 except BaseException as exc:
                     status = FailedStatus(reason=exc)
                     with self._lock:
@@ -1077,24 +1338,35 @@ class ExecutionSession(Thread):
 
                     print(f"Error executing script: {exc}")
                     self.events.script_status_changed.emit(status)
+
                 else:
                     with self._lock:
                         if script_revision != self._script_revision or self._stop_event.is_set():
                             continue
 
                         # Commit this attempt's state.
-                        previous_signatures = self._operator_catalog
-                        # Structural equality is a heuristic: globals and Python
-                        # dependencies can change behavior without changing the AST.
+                        previous_signatures = self._operator_signatures
                         potentially_changed = {
                             operator
                             for operator in previous_signatures.keys() | new_signatures.keys()
-                            if operator.name not in changes.unchanged
-                            or previous_signatures.get(operator) != new_signatures.get(operator)
+                            if operator.name not in unchanged
+                            or operator not in previous_signatures
+                            or operator not in new_signatures
+                            or previous_signatures[operator].inlets != new_signatures[operator].inlets
+                            or previous_signatures[operator].actions != new_signatures[operator].actions
                         }
-
-                        operators_cache = new_operators_cache
-                        catalog_changes = self._update_operator_catalog(new_signatures)
+                        for handle, signature in new_signatures.items():
+                            if handle not in potentially_changed:
+                                # Keep the class and instances together for unchanged definitions.
+                                new_classes[handle] = self._operator_catalog[handle]
+                                new_signatures[handle] = previous_signatures[handle]
+                            else:
+                                new_signatures[handle] = OperatorSignature(
+                                    handle.name, signature.inlets, script_revision,
+                                    signature.actions,
+                                )
+                        catalog_changes = self._update_operator_catalog(new_classes, new_signatures)
+                        self._dirty_operators.update(self._nodes_using_locked(*potentially_changed))
                         invalidation = self._invalidate_nodes_using(*potentially_changed)
                         loaded_script = script_snapshot
                         loaded_script_revision = script_revision
@@ -1109,67 +1381,28 @@ class ExecutionSession(Thread):
                     if any(catalog_changes):
                         self.events.operators_changed.emit(*catalog_changes)
 
+            ready = self._instantiate_operators(loaded_script_revision)
             with self._lock:
-                call = self._method
-            if call is not None:
-                self._run_node_method(call, operators_cache)
-            self._evaluate_current(loaded_script_revision, operators_cache)
+                action_pending = self._current_action_call is not None
+            if ready and not action_pending:
+                self._evaluate_current(loaded_script_revision)
 
             # -> wait for cooldown to avoid excessive re-evaluation
             if self._stop_event.wait(self._preview_interval):
                 break 
 
-    def _run_node_method(
-        self, call: _NodeMethodCall, operators: dict[OperatorHandle, Callable],
-    ) -> None:
-        """Run an ordinary method once or give each generator yield a preview pass."""
-        error: BaseException | None = None
-        try:
-            with self._lock:
-                self._check_method_locked(call)
-                graph = _prepare_graph(self._graph, operators)
-                batch = self._executor.snapshot()
-
-            operator = graph.nodes[call.node]["__operator__"]
-            descriptor = inspect.getattr_static(operator, call.name)
-            if not isinstance(descriptor, nodemethod):
-                raise ValueError(f"Unknown node method: {call.name}")
-            method = descriptor.__func__
-            inputs = self._executor.method_inputs(graph, call.node, method, call.ctx, batch)
-            with self._lock:
-                self._check_method_locked(call)
-            result = method(self, call.node, call.ctx, **inputs)
-            steps = result if isinstance(result, Iterator) else iter(())
-            done = object()
-            while True:
-                with self._lock:
-                    self._check_method_locked(call)
-                step = next(steps, done)
-                with self._lock:
-                    self._check_method_locked(call)
-                    changed = self._executor.commit(batch)
-                if changed:
-                    self.events.cached_frames_changed.emit(changed)
-                if step is done:
-                    break
-
-                self._evaluate_current(call.script_revision, operators)
-                # Bound the samples held by long actions to one step plus the cache.
-                batch.computed.clear()
-                self._stop_event.wait(self._preview_interval)
-                with self._lock:
-                    batch.cached = self._executor.snapshot().cached
-        except BaseException as exc:
-            error = exc
-        finally:
-            with self._lock:
-                self._method = None
-            self.events.node_method_finished.emit(call.node, call.name, error)
+        # A request accepted just before shutdown still receives completion.
+        with self._lock:
+            pending = self._current_action_call
+        if pending is not None:
+            self._run_operator_action(pending)
+        with self._lock:
+            self._operator_instances.clear()
+            self._operator_errors.clear()
 
     def _evaluate_current(
         self,
         loaded_script_revision: int | None,
-        operators: dict[OperatorHandle, Callable],
     ) -> None:
         # Snapshot shared state briefly. User code never holds the session lock.
         with self._lock:
@@ -1187,7 +1420,7 @@ class ExecutionSession(Thread):
             graph_revision = self._graph_revision
             execution_revision = self._execution_revision
             frame = self._context
-            graph = _prepare_graph(self._graph, operators)
+            graph = _prepare_graph(self._graph, self._operator_instances, self._operator_errors)
             batch = self._executor.snapshot()
 
         statuses: dict[NodeId, NodeStatus] = {}

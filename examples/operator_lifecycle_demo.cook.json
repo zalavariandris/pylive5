@@ -1,0 +1,23 @@
+{
+  "version": 5,
+  "strategy": "StagedGraphExecutorStrategy",
+  "script": "from collections.abc import Callable, Iterator\n\nimport numpy as np\nfrom graphcook.engine.staged_observable_engine4 import BaseOperator, ExecutionSession, NodeId\n\n__all__ = [\"Source\", \"Tracker\"]\ntype Video = Callable[[int], np.ndarray]\n\n\ndef Source(width: int = 96, height: int = 64) -> Video:\n    \"\"\"An ordinary function, automatically adapted to OperatorFunction.\"\"\"\n    def render(frame: int) -> np.ndarray:\n        image = np.zeros((height, width, 4), dtype=np.uint8)\n        image[:, :, 3] = 255\n        x = (frame * 2) % max(1, width - 16)\n        image[height // 3:height // 3 + 16, x:x + 16] = (255, 160, 40, 255)\n        return image\n    return render\n\n\nclass Tracker(BaseOperator):\n    def __init__(self, session: ExecutionSession, node: NodeId) -> None:\n        super().__init__(session, node)\n        self.runs = 0\n        self.scratch: dict[int, list[int]] = {}\n\n    def __call__(self, source: Video, tracks: dict | None = None) -> Video:\n        saved_tracks = tracks or {}\n        def render(frame: int) -> np.ndarray:\n            dx, dy = saved_tracks.get(str(frame), [0, 0])\n            return np.roll(source(frame), (dy, dx), axis=(0, 1))\n        return render\n\n    def track_forward(self) -> bool:\n        start = self.session.context()\n\n        def tracking(*, source: Video, tracks: dict | None = None) -> Iterator[int]:\n            self.runs += 1\n            keys = dict(tracks or {})\n            for frame in range(start, start + 10):\n                height, width = source(frame).shape[:2]\n                offset = [round(width * 0.2), round(height * 0.1)]\n                self.scratch[frame] = offset\n                keys[str(frame)] = offset\n                self.session.set_attribute(self.node, \"tracks\", keys.copy())\n                self.session.set_context(frame)\n                yield frame\n\n        return self.session.invoke_action(self.node, tracking)\n\n    def clear_tracks(self) -> None:\n        self.scratch.clear()\n        self.session.set_attribute(self.node, \"tracks\", {})\n",
+  "graph": {
+    "nodes": {
+      "source": {
+        "__operator__": "Source"
+      },
+      "tracker": {
+        "__operator__": "Tracker",
+        "source": {
+          "type": "link",
+          "value": "source"
+        },
+        "tracks": {
+          "type": "literal",
+          "value": {}
+        }
+      }
+    }
+  }
+}

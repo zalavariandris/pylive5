@@ -499,7 +499,7 @@ class ScriptView(QWidget):
         self._editor_widget.blockSignals(False)
 
 
-class EagerNodeDataDelegate(NodeDataViewerDelegate):
+class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
     """Creates, fills and destroys the editor that displays a node's data."""
 
     def createEditor(
@@ -530,9 +530,19 @@ class EagerNodeDataDelegate(NodeDataViewerDelegate):
         editor.setParent(None)  # leave the layout at once, deleteLater is deferred
         editor.deleteLater()
 
-
+import pathlib
+from myqtx.widgets.qpathedit import QPathEdit
 class StagedInspectorDelegate(NodeInspectorDelegate):
     """Show generated dictionary inputs as a read-only summary."""
+    def createEditor(self, model:AbstractDAGModel, node: NodeName, inlet: InletName) -> QWidget:
+        datatype = self._datatype(model, node, inlet)
+        print(f"create editor for {node} {inlet} {datatype}")
+        value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
+        if isinstance(value, pathlib.Path):
+            return QPathEdit()
+        
+        return super().createEditor(model, node, inlet)
+
 
     def setEditorData(
         self, model: AbstractDAGModel, node: NodeName, inlet: InletName, widget: QWidget,
@@ -543,12 +553,20 @@ class StagedInspectorDelegate(NodeInspectorDelegate):
                 widget.setText("1 key" if len(value) == 1 else f"{len(value)} keys")
                 widget.setToolTip(str(value))
                 return
+
+            if isinstance(value, pathlib.Path):
+                widget.setText(str(value))
+                widget.setToolTip(str(value))
+                return
+            
         super().setEditorData(model, node, inlet, widget)
 
 
 class NodeMethodPanel(QWidget):
-    """Inspector buttons for the selected operator's decorated methods."""
+    """Call public operator methods normally; observe explicitly submitted work."""
     _refresh_requested = Signal()
+    _started = Signal(object, str)
+    _progress = Signal(object, str, object)
     _finished = Signal(object, str, object)
 
     def __init__(self, session: ExecutionSession, parent: QWidget) -> None:
@@ -563,10 +581,15 @@ class NodeMethodPanel(QWidget):
         self._message.setWordWrap(True)
         layout.addWidget(self._message)
         self._refresh_requested.connect(self._refresh)
+        self._started.connect(self._on_started)
+        self._progress.connect(self._on_progress)
         self._finished.connect(self._on_finished)
         session.events.current_node_changed.connect(self._refresh_requested.emit)
         session.events.script_status_changed.connect(lambda _: self._refresh_requested.emit())
-        session.events.node_method_finished.connect(self._finished.emit)
+        session.events.operator_instances_changed.connect(lambda _: self._refresh_requested.emit())
+        session.events.action_started.connect(self._started.emit)
+        session.events.action_progress.connect(self._progress.emit)
+        session.events.action_finished.connect(self._finished.emit)
         self._refresh()
 
     @Slot()
@@ -577,25 +600,55 @@ class NodeMethodPanel(QWidget):
             button.deleteLater()
         self._message.hide()
         node = self._session.current_node()
-        methods = self._session.node_methods(node) if node is not None else ()
+        methods = self._session.operator_actions(node) if node is not None else ()
         self.setVisible(bool(methods))
         if node is None:
             return
         for name in methods:
             button = QPushButton(name.replace("_", " ").title())
+            button.setEnabled(self._session.operator_method(node, name) is not None)
             button.clicked.connect(lambda checked=False, method=name: self._invoke(node, method))
             self._buttons.addWidget(button)
-        self.setEnabled(not self._session.node_method_running())
+        self.setEnabled(not self._session.action_running())
 
     def _invoke(self, node: NodeId, name: str) -> None:
-        if self._session.invoke_node_method(node, name):
-            self.setEnabled(False)
+        if self._session.action_running():
+            return
+        method = self._session.operator_method(node, name)
+        if method is None:
+            return
+        try:
+            # The operator decides whether to submit work. Do not occupy the
+            # action slot before calling a method that may submit its own action.
+            result = method()
+        except Exception as error:
+            self._message.setText(str(error))
+        else:
+            if self._session.action_running():
+                self._message.setText(f"Running {name.replace('_', ' ')}…")
+            elif result is False:
+                self._message.setText("Action was not submitted")
+            else:
+                self._message.setText("Done")
+        self.setEnabled(not self._session.action_running())
+        self._message.show()
+
+    @Slot(object, str)
+    def _on_started(self, node: NodeId, name: str) -> None:
+        self.setEnabled(not self._session.action_running())
+        if node == self._session.current_node():
             self._message.setText(f"Running {name.replace('_', ' ')}…")
             self._message.show()
 
     @Slot(object, str, object)
+    def _on_progress(self, node: NodeId, name: str, progress: object) -> None:
+        if node == self._session.current_node():
+            self._message.setText(f"{name.replace('_', ' ').title()}: {progress}")
+            self._message.show()
+
+    @Slot(object, str, object)
     def _on_finished(self, node: NodeId, name: str, error: BaseException | None) -> None:
-        self.setEnabled(not self._session.node_method_running())
+        self.setEnabled(not self._session.action_running())
         if node == self._session.current_node():
             self._message.setText(str(error) if error else "Done")
             self._message.show()
@@ -658,7 +711,7 @@ class EngineView(QWidget):
         # execution_strategy_label.setParent(self._graphview)
         
         self._node_data_viewer = NodeDataViewer()
-        self._node_data_viewer.setDelegate(EagerNodeDataDelegate())
+        self._node_data_viewer.setDelegate(EagerNodeDataViewerDelegate())
         
         self._node_data_viewer.setDisplayColumn(1)
         self._node_data_viewer.setModel(self._graphmodel)
