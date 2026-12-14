@@ -66,8 +66,10 @@ def _execute_script(script: str, *, name: str = "<script>") -> dict[str, type[Ba
     """
     module = ModuleType(name)
     module.__package__ = ""
+    sys.modules[name] = module
+
     namespace: dict[str, Any] = module.__dict__
-    exec(compile(script, name, "exec"), namespace)
+    exec(compile(script, name, "exec", dont_inherit=True), namespace)
 
     callables = {key: value for key, value in namespace.items() if callable(value)}
 
@@ -1337,8 +1339,9 @@ class ExecutionSession(Thread):
                         if script_revision != self._script_revision or self._stop_event.is_set():
                             continue
                         self._script_status = status
-
+                    import traceback
                     print(f"Error executing script: {exc}")
+                    traceback.print_exc()
                     self.events.script_status_changed.emit(status)
 
                 else:

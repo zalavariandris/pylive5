@@ -558,6 +558,11 @@ class StagedInspectorDelegate(NodeInspectorDelegate):
         value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
         print(f"create editor for {node!r}, inlet {inlet!r}, value {value!r}")
 
+        datatype = self._datatype(model, node, inlet)
+
+        if isinstance(datatype, type) and datatype.__name__ == 'MyPoint2D':
+            return PointsEditor(points=[(0.0, 0.0)])
+
         # corners
         if (
             isinstance(value, tuple)
