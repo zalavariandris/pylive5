@@ -533,7 +533,10 @@ class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
         status = model.nodeData(node, column, Qt.ItemDataRole.EditRole)
         match status:
             case SucceededStatus() as success:
-                editor.display(success.value)
+                try:
+                    editor.display(success.value)
+                except Exception as e:
+                    editor.display(f"{e}")
             case DirtyStatus():
                 pass # keep the current display as is
             case FailedStatus() as failed:
