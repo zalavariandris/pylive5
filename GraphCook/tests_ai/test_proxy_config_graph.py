@@ -66,7 +66,7 @@ def test_signatures_and_statuses_leave_config_unchanged(
     model.refreshOperatorSignatures({OperatorHandle("target"): signature})
     assert list(model.inlets("target")) == ["text", "extra"]
     assert model.inletData("target", "text", EDIT) == "default"
-    assert model.inletData("target", "text", InspectorRoles.DataTypeRole) is str
+    assert model.inletData("target", "text", InspectorRoles.EditTypeRole) is str
     assert model.updateNodeStatus("target", SucceededStatus(value="result"))
     assert model.nodeData("target", 1) == "✨ 'result'"
 

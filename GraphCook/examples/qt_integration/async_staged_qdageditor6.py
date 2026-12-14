@@ -55,6 +55,7 @@ from myqtx.widgets.abstract_document_window import (
 
 from QtScriptEditorAdvanced import ScriptEditAdvanced
 
+from qdageditor5.core.inspector_roles import InspectorRoles
 from qdageditor5.models.graph_selection_model import GraphSelectionModel
 from qdageditor5.views.graph_view_with_inspector import GraphViewWithInspector
 from qdageditor5.views.node_inspector_delegate import NodeInspectorDelegate
@@ -314,6 +315,24 @@ class SessionGraphModel(AbstractDAGModel):
                             print(f"Failed to instantiate annotation for inlet {inlet!r}: {annotation!r}")
                             return self.EMPTY
 
+            case InspectorRoles.EditTypeRole:
+                signature = self._session.operator_signature(handle)
+                if signature is None:
+                    return None
+                inlet_signature = signature.inlets.get(str(inlet))
+                if inlet_signature is None:
+                    return None
+                return inlet_signature.annotation
+
+            case InspectorRoles.DefaultValueRole:
+                signature = self._session.operator_signature(handle)
+                if signature is None:
+                    return EMPTY
+                inlet_signature = signature.inlets.get(str(inlet))
+                if inlet_signature is None:
+                    return EMPTY
+                return inlet_signature.default
+
             case _:
                 return None
 
@@ -505,6 +524,7 @@ class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
     def createEditor(
         self, parent: QWidget | None, model: AbstractDAGModel, node: NodeName, column: int,
     ) -> DisplayWidget:
+        print(f"NodeDataViewer: create editor for node {node!r}, column {column!r}")
         return DisplayWidget(parent)
 
     def setEditorData(
@@ -530,18 +550,13 @@ class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
         editor.setParent(None)  # leave the layout at once, deleteLater is deferred
         editor.deleteLater()
 
-import pathlib
-from myqtx.widgets.qpathedit import QPathEdit
 from myqtx.widgets.points_editor import PointsEditor
 class StagedInspectorDelegate(NodeInspectorDelegate):
     """Show generated dictionary inputs as a read-only summary."""
     def createEditor(self, model:AbstractDAGModel, node: NodeName, inlet: InletName) -> QWidget:
 
-        datatype = self._datatype(model, node, inlet)
         value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
         print(f"create editor for {node!r}, inlet {inlet!r}, value {value!r}")
-        if isinstance(value, pathlib.Path):
-            return QPathEdit()
 
         # corners
         if (
@@ -795,6 +810,7 @@ class EngineView(QWidget):
         self._graphmodel.addLink(source, outlet, target, inlet)
 
 
+import pathlib
 def json_encode(value):
     if isinstance(value, pathlib.Path):
         return {

@@ -46,7 +46,7 @@ def test_node_stores_handle_and_exposes_signature_metadata(qtbot: QtBot) -> None
     assert graph.attributes(node) == {OPERATOR_ATTRIBUTE: handle}
     assert model.operatorSignature(node) is registry[handle]
     assert list(model.inlets(node)) == ["count", "title", "optional"]
-    assert model.inletData(node, "count", InspectorRoles.DataTypeRole) is int
+    assert model.inletData(node, "count", InspectorRoles.EditTypeRole) is int
     assert model.inletData(node, "count", InspectorRoles.DefaultValueRole) is Parameter.empty
     assert model.inletData(node, "title", InspectorRoles.DefaultValueRole) == "Hello"
     assert model.inletData(node, "optional", Qt.ItemDataRole.EditRole) is None

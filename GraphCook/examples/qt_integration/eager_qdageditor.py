@@ -296,7 +296,7 @@ class EagerGraphModel(AbstractDAGModel):
                 inputs = self._engine.attributes(node_id)
                 return inputs.get(inlet, self.EMPTY)
             
-            case InspectorRoles.DataTypeRole:
+            case InspectorRoles.EditTypeRole:
                 node_data = self._engine.attributes(self.mapToSource(node))
                 operator_handle: OperatorHandle = node_data['__operator__']
                 operator_signature: OperatorSignature = self._engine.operator_signature(operator_handle)

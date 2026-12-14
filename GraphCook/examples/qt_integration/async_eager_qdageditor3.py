@@ -975,7 +975,7 @@ class ComputedGraphModel(AbstractDAGModel):
         signature = self._signatures.get(node)
         spec = signature.inlets.get(inlet) if signature is not None else None
 
-        if role == InspectorRoles.DataTypeRole:
+        if role == InspectorRoles.EditTypeRole:
             return spec.annotation if spec is not None else None
         if role == InspectorRoles.DefaultValueRole:
             return spec.default if spec is not None else Parameter.empty

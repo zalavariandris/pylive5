@@ -536,7 +536,7 @@ class AsyncEagerGraphModel(AbstractDAGModel):
 
                 return self.EMPTY
 
-            case InspectorRoles.DataTypeRole:
+            case InspectorRoles.EditTypeRole:
                 return inlet_signature.annotation if inlet_signature is not None else None
 
             case InspectorRoles.DefaultValueRole:

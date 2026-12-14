@@ -47,6 +47,7 @@ class DisplayWidget(QWidget):
         b: np.ndarray
         channel_axis: int | None = None
 
+
     def __init__(self, parent: QWidget | None = None, *, channel_axis: int = -1) -> None:
         super().__init__(parent)
         self._channel_axis = channel_axis

@@ -157,7 +157,7 @@ class BaseOperator:
 
     @classmethod
     def signature(cls) -> OperatorSignature:
-        parameters = tuple(inspect.signature(cls.__call__).parameters.values())[1:]
+        parameters = tuple(inspect.signature(cls.__call__, eval_str=True).parameters.values())[1:]
         inlets = {
             param.name: InletSignature(param.annotation, param.default)
             for param in parameters

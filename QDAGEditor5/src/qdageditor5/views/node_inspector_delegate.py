@@ -2,7 +2,7 @@ import pathlib
 from typing import Any
 import inspect
 from qtpy.QtGui import QPalette
-from qtpy.QtWidgets import QFileDialog, QLabel
+from qtpy.QtWidgets import QFileDialog, QGraphicsOpacityEffect, QLabel
 from qtpy.QtCore import Qt, QObject, QSignalBlocker
 from qtpy.QtWidgets import  (
     QDoubleSpinBox, 
@@ -32,7 +32,7 @@ class NodeInspectorDelegate(QObject):
     def _datatype(
         self, model: AbstractDAGModel, node: NodeName, inlet: InletName,
     ) -> object:
-        datatype = model.inletData(node, inlet, InspectorRoles.DataTypeRole)
+        datatype = model.inletData(node, inlet, InspectorRoles.EditTypeRole)
         if (
             datatype is not None
             and datatype is not Any
@@ -68,18 +68,25 @@ class NodeInspectorDelegate(QObject):
             editor.setRange(-999, 999)
             editor.clear()
 
-        if datatype is pathlib.Path:
-            editor = QPathEdit()
+        optional_path = datatype == (pathlib.Path | None)
+        if optional_path or (
+            isinstance(datatype, type) and issubclass(datatype, pathlib.Path)
+        ):
+            editor = QPathEdit(allow_none=optional_path)
+            effect = QGraphicsOpacityEffect(editor)
+            effect.setOpacity(0.5)
+            effect.setEnabled(False)
+            editor.setGraphicsEffect(effect)
 
 
         if editor is None:
             if datatype is None:
-                reason = "unset · unknown type"
-                details = f"No value is assigned, and no input type could be determined for {datatype!r}"
+                reason = "No edit type specified."
+                details = "No edit type is available from the model, value, or default."
             else:
-                type_name = getattr(datatype, "__name__", str(datatype))
-                reason = f"No editor for: {type_name!r}"
-                details = f"The input type is {type_name}, but no editor is available for it."
+                type_name = datatype.__name__ if isinstance(datatype, type) else str(datatype)
+                reason = f"No editor available for: {type_name!r}"
+                details = f"This delegate does not support creating an editor for {type_name}."
             label = QLabel(reason)
             label.setToolTip(details)
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -96,6 +103,14 @@ class NodeInspectorDelegate(QObject):
         is_empty = value is self.EMPTY
 
         with QSignalBlocker(widget):
+            if isinstance(widget, QPathEdit):
+                if widget.getPath() != value:
+                    widget.setPath(value)
+                effect = widget.graphicsEffect()
+                if effect is not None:
+                    effect.setEnabled(is_empty)
+                return
+
             metaobject = widget.metaObject()
             if metaobject is None:
                 return
@@ -115,6 +130,10 @@ class NodeInspectorDelegate(QObject):
                     user_property.write(widget, value)
 
     def setModelData(self, model:AbstractDAGModel, node: NodeName, key: InletName, widget: QWidget) -> None:
+        if isinstance(widget, QPathEdit):
+            model.setInletData(node, key, widget.getPath(), Qt.ItemDataRole.EditRole)
+            return
+
         metaobject = widget.metaObject()
         if metaobject is None:
             return
