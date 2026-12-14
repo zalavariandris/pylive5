@@ -49,13 +49,20 @@ def read_video(path_or_sequence: FileSequence|Path, fps=24):
 
 
 @contextmanager
-def write_video(path, width, height, fps=24, codec="libx264"):
+def write_h264(path, width, height, fps=24):
     """
     Creates an H.264 MP4 writer.
-    Call .write(rgba_float32) for every frame.
+
+    Usage
+    --------
+    >>> with write_h264("output.mp4", 1920, 1080, fps=30) as writer:
+    ...     for frame in range(first_frame, last_frame+1):
+    ...         img = np.zeros((1080, 1920, 4), dtype=np.float32)
+    ...         writer.write(img)
     """
     path = Path(path)
     container = av.open(str(path), mode="w")
+    codec = "libx264"
     stream = container.add_stream(codec, rate=fps)
     stream.width = width
     stream.height = height
