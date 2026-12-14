@@ -375,7 +375,7 @@ class NodeInspectorView(QFrame):
                 return False
             label = cast(QLabel, watched)
             
-            menu = QMenu(label)
+            menu = QMenu(self) # use the inspector widget as parent, its not removed, while the editors might rebuild
             inlet_name = self._labels.inverse[label]
             node_name = self._current_node
 
