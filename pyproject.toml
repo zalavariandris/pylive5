@@ -20,6 +20,7 @@ dependencies = [
     "qtframelesskit>=0.2.0",
     "requests>=2.34.2",
     "rich>=15.0.0",
+    "tqdm>=4.70.1",
     "traits>=7.3.0",
     "types-networkx>=3.6.1.20261204",
     "unique-names-generator>=1.0.2",

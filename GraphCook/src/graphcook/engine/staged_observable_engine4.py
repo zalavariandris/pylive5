@@ -147,6 +147,38 @@ class OperatorSignature:
 
 
 
+from typing import Any
+
+
+class Inlet:
+    def __init__(
+        self,
+        annotation: Any = EMPTY,
+        *,
+        default: Any = EMPTY,
+    ) -> None:
+        self.name = ""
+        self.annotation = annotation
+        self.default = default
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    def __get__(
+        self,
+        instance: Any,
+        owner: type | None = None,
+    ) -> Any:
+        if instance is None:
+            return self
+
+        return instance.session.attribute(instance.node, self.name)
+
+    def __set__(self, instance: Any, value: Any) -> None:
+        instance.session.set_attribute(instance.node, self.name, value)
+
+from typing import get_type_hints
+
 class BaseOperator:
     """One runtime instance per node; publish persistent edits through session."""
 
@@ -157,16 +189,34 @@ class BaseOperator:
     def __call__(self, source: Any, **kwargs: Any) -> Any:
         return source
 
+    # @classmethod
+    # def signature(cls) -> OperatorSignature:
+    #     parameters = tuple(inspect.signature(cls.__call__, eval_str=True).parameters.values())[1:]
+    #     inlets = {
+    #         param.name: InletSignature(param.annotation, param.default)
+    #         for param in parameters
+    #         if param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+    #     }
+    #     return OperatorSignature(
+    #         cls.__name__, inlets, revision=0, actions=_public_operator_methods(cls),
+    #     )
+
     @classmethod
     def signature(cls) -> OperatorSignature:
-        parameters = tuple(inspect.signature(cls.__call__, eval_str=True).parameters.values())[1:]
         inlets = {
-            param.name: InletSignature(param.annotation, param.default)
-            for param in parameters
-            if param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+            name: InletSignature(
+                annotation=descriptor.annotation,
+                default=descriptor.default,
+            )
+            for name, descriptor in inspect.getmembers_static(cls)
+            if isinstance(descriptor, Inlet)
         }
+
         return OperatorSignature(
-            cls.__name__, inlets, revision=0, actions=_public_operator_methods(cls),
+            name=cls.__name__,
+            inlets=inlets,
+            revision=0,
+            actions=_public_operator_methods(cls),
         )
 
 
