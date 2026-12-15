@@ -656,6 +656,7 @@ class NodeMethodPanel(QWidget):
             result = method()
         except Exception as error:
             self._message.setText(str(error))
+            traceback.print_exception(error)
         else:
             if self._session.action_running():
                 self._message.setText(f"Running {name.replace('_', ' ')}…")
@@ -682,8 +683,17 @@ class NodeMethodPanel(QWidget):
     @Slot(object, str, object)
     def _on_finished(self, node: NodeId, name: str, error: BaseException | None) -> None:
         self.setEnabled(not self._session.action_running())
+
+        if error is not None:
+            traceback.print_exception(error)
+
         if node == self._session.current_node():
-            self._message.setText(str(error) if error else "Done")
+            message = (
+                f"{type(error).__name__}: {error}"
+                if error is not None
+                else "Done"
+            )
+            self._message.setText(message)
             self._message.show()
 
 

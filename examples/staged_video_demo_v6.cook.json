@@ -1,7 +1,7 @@
 {
   "version": 5,
   "strategy": "StagedGraphExecutorStrategy",
-  "script": "from collections.abc import Callable, Iterator\nfrom pathlib import Path\n\nimport numpy as np\nfrom vfxops.io import read_image, encode_png\nfrom vfxops.file_sequence import FileSequence\nfrom vfxops.filter import gaussian_blur\nfrom graphcook.engine.staged_observable_engine4 import BaseOperator, Inlet\n\n\n\ntype Video = Callable[[int], np.ndarray]\n\nfrom pathlib import Path\ndef ReadVideo(path: Path) -> Video:\n    # Loop the short demo sequence across the timeline.\n    path = Path(path)\n    if not path.is_absolute():\n        for root in (Path.cwd(), *Path.cwd().parents):\n            if (root / path).is_file():\n                path = root / path\n                break\n    seq = FileSequence.from_single_frame(path)\n\n    def render(frame: int) -> np.ndarray:\n        index = seq.first + (frame - 1) % (seq.last - seq.first + 1)\n        return read_image(seq.get_path(index))\n\n    return render\n    \ndef BlurVideo(source, radius:float):\n    def render(frame):\n        img = source(frame)\n        blurred = gaussian_blur(img, radius)\n        return blurred\n    return render\n    \n    \ndef TimeOffset(source, offset:int=0):\n    def render(frame:int):\n        return source(frame+offset)\n    return render\n\n\ndef TimeEcho(source, duration:int=2):\n    def render(frame:int):\n        images = [source(frame+i) for i in range(duration)]\n        return np.mean(images, axis=0)\n    return render\n\n\nfrom dataclasses import dataclass\n\n@dataclass\nclass MyPoint2D:\n    x: float\n    y: float\n\ndef Transform(source, pos:MyPoint2D):\n    def render(frame:int):\n        return source(frame)\n    return render\n\ntype Point2D = tuple[float, float]\ndef CornerPin(\n    source, \n    corners:tuple[Point2D, Point2D, Point2D, Point2D]\n):\n    def render(frame:int):\n        return source(frame)\n    return render\n\nclass Tracker(BaseOperator):\n    def __call__(\n        self,\n        source: Video,\n        tracks: dict | None = None,\n    ) -> Video:\n        saved_tracks = tracks or {}\n\n        def render(frame: int) -> np.ndarray:\n            image = source(frame)\n            offset = saved_tracks.get(str(frame))\n            if offset is None:\n                return image\n            dx, dy = offset\n            return np.roll(image, (dy, dx), axis=(0, 1))\n\n        return render\n\n    def track_forward(self) -> bool:\n        start = self.session.context()\n\n        def tracking(*, source: Video, tracks: dict | None = None) -> Iterator[int]:\n            keys = dict(tracks or {})\n            for frame in range(start, min(start + 10, 101)):\n                height, width = source(frame).shape[:2]\n                dx = round(width * (0.10 + 0.06 * np.sin(frame / 3)))\n                dy = round(height * 0.06 * np.cos(frame / 3))\n                keys[str(frame)] = [dx, dy]\n                self.session.set_attribute(self.node, \"tracks\", keys.copy())\n                self.session.set_context(frame)\n                # yield frame\n\n        return self.session.invoke_action(self.node, tracking)\n\n    def clear_tracks(self) -> None:\n        self.session.set_attribute(self.node, \"tracks\", {})\n\n\nclass WriteVideo(BaseOperator):\n    def __call__(\n        self, source: Video, path: Path|None=None, first: int = 1, last: int = 100,\n    ) -> Video:\n        return source\n\n    def write(self) -> bool:\n        def writing(*, source: Video, path: str, first: int, last: int) -> Iterator[int]:\n            if \"{frame\" not in path or not path.lower().endswith(\".png\"):\n                raise ValueError(\"Use a PNG path pattern, for example renders/frame.{frame:04d}.png\")\n            if last < first:\n                raise ValueError(\"Last frame must not be before first frame\")\n            for frame in range(first, last + 1):\n                destination = Path(path.format(frame=frame))\n                destination.parent.mkdir(parents=True, exist_ok=True)\n                destination.write_bytes(encode_png(source(frame)))\n                yield frame\n\n        return self.session.invoke_action(self.node, writing)\n\nfrom vfxops.io_video import write_h264\nclass WriteMP4(BaseOperator):\n    def __call__(\n        self,\n        source,\n        output_path: Path,\n        first_frame: int,\n        last_frame: int\n    ):\n        def render(frame:int):\n            return source(frame)\n        return render\n        \n    def write(self):\n        pass\n\ntype Image = np.ndarray\ntype Generator = Callable[[int], Image | None]\nimport os\nimport base64\nfrom openai import OpenAI\nfrom PIL import Image as PILImage\nfrom io import BytesIO\nclass GPT(BaseOperator):\n    prompt = Inlet(str)\n    \n    MODEL = \"gpt-image-2.6-flare\"\n    def __init__(self, session, node):\n        super().__init__(session, node)\n        self._generated:np.ndarray|None = None\n        \n    def _validate_output_path(self, output_path):\n        if not output_path.parent.exists():\n            raise ValueError(f\"Folder does not exist: {output_path.parent}.\")\n            \n        if output_path.is_dir():\n            raise IsADirectoryError(\n                f\"Output path is a directory: {output_path}. \"\n                \"Specify a PNG filename.\"\n            )\n        \n        if output_path.suffix.lower() != \".png\":\n            raise ValueError(\"Output filename must have a .png extension.\")\n        \n        if not output_path.parent.is_dir():\n            raise FileNotFoundError(\n                f\"Folder does not exist: {output_path.parent}.\"\n            )\n        \n        if not os.access(output_path.parent, os.W_OK):\n            raise PermissionError(\n                f\"Folder is not writable: {output_path.parent}.\"\n            )\n        \n        if output_path.exists() and not os.access(output_path, os.W_OK):\n            raise PermissionError(\n                f\"File is not writable: {output_path}.\"\n            )\n            \n\n    def generate(self) -> bool:\n        prompt = self.session.attribute(self.node, \"prompt\") or \"\"\n        if not prompt.strip():\n            raise ValueError(\"Prompt is empty.\")\n            \n        output_path = self.session.attribute(self.node, \"path\")\n        self._validate_output_path(output_path)\n\n        # check permission\n        import tempfile\n        try:\n            with tempfile.TemporaryFile(dir=output_path.parent):\n                pass\n        except OSError as error:\n            error.add_note(\n                \"Select a writable output directory before generating.\"\n            )\n            raise\n        \n\n        api_key = os.getenv(\"OPENAI_API_KEY\")\n        if not api_key:\n            raise RuntimeError(\"Missing API key! Set the OPENAI_API_KEY env variable.\")\n\n        client = OpenAI(api_key=api_key)\n\n        response = client.images.generate(\n            model=self.MODEL,\n            prompt=prompt,\n            size=\"1024x1024\",\n            output_format=\"png\",\n        )\n\n        image_base64 = response.data[0].b64_json\n        if not image_base64:\n            raise RuntimeError(\"No image returned\")\n\n        image_bytes = base64.b64decode(image_base64)\n\n        frame = self.session.context()\n        #output_dir = Path(\"generated\")\n        #output_dir.mkdir(parents=True, exist_ok=True)\n\n        #output_path = output_dir / f\"{self.node}_{frame:04d}.png\"\n        output_path.write_bytes(image_bytes)\n        print(f\"GPT image saved to disk: {output_path}\")\n\n        # self.session.set_attribute(self.node, \"generated\", output_path)\n        return True\n\n    def clear_generated(self) -> None:\n        ...\n        # self.session.set_attribute(self.node, \"generated\", None)\n    \n    def __call__(self, prompt: str, path: Path) -> Generator:\n        def render(frame: int) -> Image | None:\n            if self._generated is None:\n                if path.is_file():\n                    self._generated = read_image(path)\n    \n            return self._generated\n    \n        return render\n        \n\nimport os\nimport time\nimport shutil\nimport tempfile\nimport uuid\nimport requests\nimport cv2\n\nfrom pathlib import Path\n\n\nclass KlingOmni3(BaseOperator):\n    base = Inlet()\n    prompt = Inlet(str)\n    output_path = Inlet(Path)\n    refs = Inlet(list)\n\n    MODEL = \"kling-v3-omni\"\n    ENDPOINT = \"https://api-singapore.klingai.com/v1/videos/omni-video\"\n\n    def __init__(self, session, node):\n        super().__init__(session, node)\n        self._capture: cv2.VideoCapture | None = None\n        self._generated_path: Path | None = None\n\n    def _validate_output_path(self, path: Path) -> None:\n        if path.is_dir():\n            raise IsADirectoryError(\n                f\"Output path is a directory: {path}. Specify an MP4 filename.\"\n            )\n\n        if path.suffix.lower() != \".mp4\":\n            raise ValueError(\"Output filename must have an .mp4 extension.\")\n\n        if not path.parent.is_dir():\n            raise FileNotFoundError(f\"Folder does not exist: {path.parent}.\")\n\n        if not os.access(path.parent, os.W_OK):\n            raise PermissionError(f\"Folder is not writable: {path.parent}.\")\n\n        if path.exists() and not os.access(path, os.W_OK):\n            raise PermissionError(f\"File is not writable: {path}.\")\n\n    def _response_data(self, response: requests.Response) -> dict:\n        result = response.json()\n\n        if not response.ok or result.get(\"code\") != 0:\n            raise RuntimeError(\n                f\"Kling error {result.get('code')}: \"\n                f\"{result.get('message')}\"\n            )\n\n        return result[\"data\"]\n\n    def generate(self) -> bool:\n        prompt = self.session.attribute(self.node, \"prompt\") or \"\"\n        video_url = self.session.attribute(self.node, \"video_url\")\n        image_url = self.session.attribute(self.node, \"image_url\")\n        output_path = self.session.attribute(self.node, \"output_path\")\n\n        if not prompt.strip():\n            raise ValueError(\"Prompt is empty.\")\n\n        if not video_url:\n            raise ValueError(\"Missing source video URL.\")\n\n        if not output_path:\n            raise ValueError(\"Specify an output filename.\")\n\n        output_path = Path(output_path)\n        self._validate_output_path(output_path)\n\n        api_key = os.getenv(\"KLING_API_KEY\")\n\n        if not api_key:\n            raise RuntimeError(\n                \"Missing API key! Set the KLING_API_KEY env variable.\"\n            )\n\n        headers = {\n            \"Authorization\": f\"Bearer {api_key}\",\n            \"Accept\": \"application/json\",\n        }\n\n        payload = {\n            \"model_name\": self.MODEL,\n            \"prompt\": prompt,\n            \"mode\": \"pro\",\n            \"image_list\": [\n                {\"image_url\": image_url}\n            ] if image_url else [],\n            \"video_list\": [{\n                \"video_url\": video_url,\n                \"refer_type\": \"base\",\n                \"keep_original_sound\": \"no\",\n            }],\n        }\n\n        # Persist the task ID to avoid duplicate paid submissions.\n        job_path = output_path.with_suffix(\".kling-task\")\n\n        with tempfile.TemporaryDirectory(dir=output_path.parent) as temp:\n\n            external_id = uuid.uuid4().hex\n\n            try:\n                with job_path.open(\"x\") as file:\n                    file.write(external_id)\n            except FileExistsError:\n                external_id = job_path.read_text().strip()\n\n                if not external_id:\n                    raise RuntimeError(f\"Invalid task file: {job_path}\")\n\n                print(f\"Resuming Kling task: {external_id}\")\n\n            else:\n                payload[\"external_task_id\"] = external_id\n\n                response = requests.post(\n                    self.ENDPOINT,\n                    headers=headers,\n                    json=payload,\n                    timeout=60,\n                    allow_redirects=False,\n                )\n\n                task = self._response_data(response)\n                print(f\"Kling task submitted: {task['task_id']}\")\n\n            # Poll generation status.\n            deadline = time.monotonic() + 1800\n\n            while time.monotonic() < deadline:\n                response = requests.get(\n                    f\"{self.ENDPOINT}/{external_id}\",\n                    headers=headers,\n                    timeout=60,\n                    allow_redirects=False,\n                )\n\n                task = self._response_data(response)\n                status = task[\"task_status\"]\n\n                print(f\"Kling status: {status}\")\n\n                if status == \"succeed\":\n                    break\n\n                if status == \"failed\":\n                    job_path.unlink(missing_ok=True)\n                    raise RuntimeError(\n                        f\"Kling generation failed: \"\n                        f\"{task.get('task_status_msg', '')}\"\n                    )\n\n                if status not in (\"submitted\", \"processing\"):\n                    raise RuntimeError(f\"Unknown Kling status: {status}\")\n\n                time.sleep(5)\n\n            else:\n                raise TimeoutError(\n                    \"Kling generation timed out. \"\n                    \"Run Generate again to resume the existing task.\"\n                )\n\n            video_url = task[\"task_result\"][\"videos\"][0][\"url\"]\n            temp_path = Path(temp) / \"generated.mp4\"\n\n            # Download without exposing the API key to the video host.\n            with requests.get(\n                video_url,\n                stream=True,\n                timeout=60,\n            ) as response:\n                response.raise_for_status()\n\n                with temp_path.open(\"wb\") as file:\n                    shutil.copyfileobj(response.raw, file)\n\n            # Release the existing video before replacing it on Windows.\n            self.clear_generated()\n            temp_path.replace(output_path)\n\n            job_path.unlink(missing_ok=True)\n\n        print(f\"Kling video saved to disk: {output_path}\")\n\n        return True\n\n    def clear_generated(self) -> None:\n        if self._capture is not None:\n            self._capture.release()\n\n        self._capture = None\n        self._generated_path = None\n\n    def __call__(\n        self,\n        base: Generator,\n        prompt: str,\n        output_path: Path,\n        video_url: str = \"\",\n        image_url: str = \"\",\n    ) -> Generator:\n\n        def render(frame: int) -> Image | None:\n            if output_path != self._generated_path:\n                self.clear_generated()\n\n            if not output_path.is_file():\n                self.clear_generated()\n                return base(frame)\n\n            if self._capture is None:\n                self._capture = cv2.VideoCapture(str(output_path))\n\n                if not self._capture.isOpened():\n                    self.clear_generated()\n                    raise RuntimeError(f\"Cannot open video: {output_path}\")\n\n                self._generated_path = output_path\n\n            self._capture.set(cv2.CAP_PROP_POS_FRAMES, frame)\n\n            success, image = self._capture.read()\n\n            if not success:\n                return None\n\n            return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)\n\n        return render\n",
+  "script": "from collections.abc import Callable, Iterator\nfrom pathlib import Path\n\nimport numpy as np\nfrom vfxops.io import read_image, encode_png\nfrom vfxops.file_sequence import FileSequence\nfrom vfxops.filter import gaussian_blur\nfrom graphcook.engine.staged_observable_engine4 import BaseOperator, Inlet\n\n\n\ntype Video = Callable[[int], np.ndarray]\n\nfrom pathlib import Path\ndef ReadVideo(path: Path) -> Video:\n    # Loop the short demo sequence across the timeline.\n    path = Path(path)\n    if not path.is_absolute():\n        for root in (Path.cwd(), *Path.cwd().parents):\n            if (root / path).is_file():\n                path = root / path\n                break\n    seq = FileSequence.from_single_frame(path)\n\n    def render(frame: int) -> np.ndarray:\n        index = seq.first + (frame - 1) % (seq.last - seq.first + 1)\n        return read_image(seq.get_path(index))\n\n    return render\n    \ndef BlurVideo(source, radius:float):\n    def render(frame):\n        img = source(frame)\n        blurred = gaussian_blur(img, radius)\n        return blurred\n    return render\n    \n    \ndef TimeOffset(source, offset:int=0):\n    def render(frame:int):\n        return source(frame+offset)\n    return render\n\n\ndef TimeEcho(source, duration:int=2):\n    def render(frame:int):\n        images = [source(frame+i) for i in range(duration)]\n        return np.mean(images, axis=0)\n    return render\n\n\nfrom dataclasses import dataclass\n\n@dataclass\nclass MyPoint2D:\n    x: float\n    y: float\n\ndef Transform(source, pos:MyPoint2D):\n    def render(frame:int):\n        return source(frame)\n    return render\n\ntype Point2D = tuple[float, float]\ndef CornerPin(\n    source, \n    corners:tuple[Point2D, Point2D, Point2D, Point2D]\n):\n    def render(frame:int):\n        return source(frame)\n    return render\n\nclass Tracker(BaseOperator):\n    def __call__(\n        self,\n        source: Video,\n        tracks: dict | None = None,\n    ) -> Video:\n        saved_tracks = tracks or {}\n\n        def render(frame: int) -> np.ndarray:\n            image = source(frame)\n            offset = saved_tracks.get(str(frame))\n            if offset is None:\n                return image\n            dx, dy = offset\n            return np.roll(image, (dy, dx), axis=(0, 1))\n\n        return render\n\n    def track_forward(self) -> bool:\n        start = self.session.context()\n\n        def tracking(*, source: Video, tracks: dict | None = None) -> Iterator[int]:\n            keys = dict(tracks or {})\n            for frame in range(start, min(start + 10, 101)):\n                height, width = source(frame).shape[:2]\n                dx = round(width * (0.10 + 0.06 * np.sin(frame / 3)))\n                dy = round(height * 0.06 * np.cos(frame / 3))\n                keys[str(frame)] = [dx, dy]\n                self.session.set_attribute(self.node, \"tracks\", keys.copy())\n                self.session.set_context(frame)\n                # yield frame\n\n        return self.session.invoke_action(self.node, tracking)\n\n    def clear_tracks(self) -> None:\n        self.session.set_attribute(self.node, \"tracks\", {})\n\n\nclass WriteVideo(BaseOperator):\n    def __call__(\n        self, source: Video, path: Path|None=None, first: int = 1, last: int = 100,\n    ) -> Video:\n        return source\n\n    def write(self) -> bool:\n        def writing(*, source: Video, path: str, first: int, last: int) -> Iterator[int]:\n            if \"{frame\" not in path or not path.lower().endswith(\".png\"):\n                raise ValueError(\"Use a PNG path pattern, for example renders/frame.{frame:04d}.png\")\n            if last < first:\n                raise ValueError(\"Last frame must not be before first frame\")\n            for frame in range(first, last + 1):\n                destination = Path(path.format(frame=frame))\n                destination.parent.mkdir(parents=True, exist_ok=True)\n                destination.write_bytes(encode_png(source(frame)))\n                yield frame\n\n        return self.session.invoke_action(self.node, writing)\n\nfrom vfxops.io_video import write_h264\nclass WriteH246(BaseOperator):\n    source = Inlet()\n    output_path = Inlet(Path)\n    first = Inlet(int)\n    last = Inlet(int)\n    fps = Inlet(float)\n    def __call__(\n        self,\n        source,\n        output_path: Path,\n        first: int,\n        last: int,\n        fps:float=24\n    ):\n        def render(frame:int):\n            return source(frame)\n        return render\n        \n    def write(self):\n        def writing(*, source: Video, output_path: Path, first: int, last: int) -> Iterator[int]:\n            if not str(output_path).lower().endswith(\".mp4\"):\n                raise ValueError(f\"{output_path} must end with `.mp4`\")\n                \n            if last < first:\n                raise ValueError(\"Invalid range. last frame is less then the first frame\")\n                \n            with write_h264(output_path, 512,512, fps=30) as writer:\n                for F in range(first, last+1):\n                    img = source(F)\n                    writer.write(img)\n                    \n\n        return self.session.invoke_action(self.node, writing)\n\ntype Image = np.ndarray\ntype Generator = Callable[[int], Image | None]\nimport os\nimport base64\nfrom openai import OpenAI\nfrom PIL import Image as PILImage\nfrom io import BytesIO\nclass GPT(BaseOperator):\n    prompt = Inlet(str)\n    output_path = Inlet(Path)\n    \n    MODEL = \"gpt-image-2.6-flare\"\n    def __init__(self, session, node):\n        super().__init__(session, node)\n        self._generated:np.ndarray|None = None\n        \n    def _validate_output_path(self, output_path):\n        if not output_path.parent.exists():\n            raise ValueError(f\"Folder does not exist: {output_path.parent}.\")\n            \n        if output_path.is_dir():\n            raise IsADirectoryError(\n                f\"Output path is a directory: {output_path}. \"\n                \"Specify a PNG filename.\"\n            )\n        \n        if output_path.suffix.lower() != \".png\":\n            raise ValueError(\"Output filename must have a .png extension.\")\n        \n        if not output_path.parent.is_dir():\n            raise FileNotFoundError(\n                f\"Folder does not exist: {output_path.parent}.\"\n            )\n        \n        if not os.access(output_path.parent, os.W_OK):\n            raise PermissionError(\n                f\"Folder is not writable: {output_path.parent}.\"\n            )\n        \n        if output_path.exists() and not os.access(output_path, os.W_OK):\n            raise PermissionError(\n                f\"File is not writable: {output_path}.\"\n            )\n            \n\n    def generate(self) -> bool:\n        prompt = self.session.attribute(self.node, \"prompt\") or \"\"\n        if not prompt.strip():\n            raise ValueError(\"Prompt is empty.\")\n            \n        output_path = self.session.attribute(self.node, \"path\")\n        self._validate_output_path(output_path)\n\n        # check permission\n        import tempfile\n        try:\n            with tempfile.TemporaryFile(dir=output_path.parent):\n                pass\n        except OSError as error:\n            error.add_note(\n                \"Select a writable output directory before generating.\"\n            )\n            raise\n        \n\n        api_key = os.getenv(\"OPENAI_API_KEY\")\n        if not api_key:\n            raise RuntimeError(\"Missing API key! Set the OPENAI_API_KEY env variable.\")\n\n        client = OpenAI(api_key=api_key)\n\n        response = client.images.generate(\n            model=self.MODEL,\n            prompt=prompt,\n            size=\"1024x1024\",\n            output_format=\"png\",\n        )\n\n        image_base64 = response.data[0].b64_json\n        if not image_base64:\n            raise RuntimeError(\"No image returned\")\n\n        image_bytes = base64.b64decode(image_base64)\n\n        frame = self.session.context()\n        #output_dir = Path(\"generated\")\n        #output_dir.mkdir(parents=True, exist_ok=True)\n\n        #output_path = output_dir / f\"{self.node}_{frame:04d}.png\"\n        output_path.write_bytes(image_bytes)\n        print(f\"GPT image saved to disk: {output_path}\")\n\n        # self.session.set_attribute(self.node, \"generated\", output_path)\n        return True\n\n    def clear_generated(self) -> None:\n        ...\n        # self.session.set_attribute(self.node, \"generated\", None)\n    \n    def __call__(self, prompt: str, output_path: Path) -> Generator:\n        def render(frame: int) -> Image | None:\n            if self._generated is None:\n                if output_path.is_file():\n                    self._generated = read_image(output_path)\n    \n            return self._generated\n    \n        return render\n        \n\nimport json\nimport mimetypes\nimport os\nimport shutil\nimport tempfile\nimport time\nimport uuid\nfrom pathlib import Path\nfrom urllib.parse import quote\n\nimport cv2\nimport requests\n\n# Add the existing project-specific imports here:\n# BaseOperator, Inlet, Generator, Image, write_h264\n\nclass KlingOmni3(BaseOperator):\n    base = Inlet()\n    prompt = Inlet(str)\n    output_path = Inlet(Path)\n    refs = Inlet()\n    first = Inlet(int)\n    last = Inlet(int)\n\n    MODEL = \"kling-v3-omni\"\n    ENDPOINT = \"https://api-singapore.klingai.com/v1/videos/omni-video\"\n    FPS = 30\n    UPLOAD_LIFETIME = \"1h\"\n    POLL_TIMEOUT = 1800\n    POLL_INTERVAL = 5\n\n    def __init__(self, session, node):\n        super().__init__(session, node)\n        self._capture: cv2.VideoCapture | None = None\n        self._generated_path: Path | None = None\n        self._source = None\n        self._refs = None\n\n    @staticmethod\n    def _upload(path: Path, lifetime: str = \"1h\") -> str:\n        if lifetime not in {\"1h\", \"12h\", \"24h\", \"72h\"}:\n            raise ValueError(\"Unsupported upload lifetime.\")\n        content_type = mimetypes.guess_type(path.name)[0] or \"application/octet-stream\"\n        with path.open(\"rb\") as file:\n            response = requests.post(\n                \"https://litterbox.catbox.moe/resources/internals/api.php\",\n                headers={\"User-Agent\": \"kgb-workflows/1.0 (temporary-file-upload)\"},\n                data={\"reqtype\": \"fileupload\", \"time\": lifetime},\n                files={\"fileToUpload\": (path.name, file, content_type)},\n                timeout=300,\n                allow_redirects=False,\n            )\n        response.raise_for_status()\n        url = response.text.strip()\n        if not url.startswith(\"https://litter.catbox.moe/\"):\n            raise RuntimeError(\"Unexpected Litterbox upload response.\")\n        return url\n\n    @staticmethod\n    def _validate_output_path(path: Path) -> None:\n        if path.is_dir():\n            raise IsADirectoryError(f\"Specify an MP4 filename, not a directory: {path}\")\n        if path.suffix.lower() != \".mp4\":\n            raise ValueError(\"Output filename must have an .mp4 extension.\")\n        if not path.parent.is_dir():\n            raise FileNotFoundError(f\"Folder does not exist: {path.parent}\")\n        if not os.access(path.parent, os.W_OK):\n            raise PermissionError(f\"Folder is not writable: {path.parent}\")\n        if path.exists() and not os.access(path, os.W_OK):\n            raise PermissionError(f\"File is not writable: {path}\")\n\n    @staticmethod\n    def _response_data(response: requests.Response) -> dict:\n        try:\n            result = response.json()\n        except ValueError:\n            raise RuntimeError(f\"Kling returned invalid JSON (HTTP {response.status_code}).\") from None\n        if not isinstance(result, dict):\n            raise RuntimeError(\"Unexpected Kling response.\")\n        if not response.ok or response.is_redirect or result.get(\"code\") != 0:\n            raise RuntimeError(f\"Kling HTTP {response.status_code}, API code {result.get('code')}.\")\n        data = result.get(\"data\")\n        if not isinstance(data, dict):\n            raise RuntimeError(\"Unexpected Kling task data.\")\n        return data\n\n    @staticmethod\n    def _read_job(path: Path) -> dict:\n        raw = path.read_text(encoding=\"utf-8\").strip()\n        if len(raw) == 32 and all(c in \"0123456789abcdefABCDEF\" for c in raw):\n            job = {\"external_id\": raw, \"task_id\": None}\n        else:\n            try:\n                job = json.loads(raw)\n            except ValueError:\n                raise RuntimeError(f\"Invalid Kling task file: {path}.\") from None\n        if (\n            not isinstance(job, dict)\n            or not isinstance(job.get(\"external_id\"), str)\n            or not job[\"external_id\"]\n            or any(c not in \"0123456789abcdefABCDEF\" for c in job[\"external_id\"])\n            or len(job[\"external_id\"]) != 32\n        ):\n            raise RuntimeError(f\"Invalid Kling task file: {path}. No new task was submitted.\")\n        task_id = job.get(\"task_id\")\n        if task_id is not None and (not isinstance(task_id, str) or not task_id):\n            raise RuntimeError(f\"Invalid Kling task ID in {path}.\")\n        return job\n\n    @staticmethod\n    def _write_job(path: Path, job: dict, *, reserve: bool = False) -> None:\n        if reserve:\n            with path.open(\"x\", encoding=\"utf-8\") as file:\n                json.dump(job, file)\n                file.flush()\n                os.fsync(file.fileno())\n            return\n        with tempfile.TemporaryDirectory(dir=path.parent) as temp:\n            temporary = Path(temp) / \"job.json\"\n            with temporary.open(\"w\", encoding=\"utf-8\") as file:\n                json.dump(job, file)\n                file.flush()\n                os.fsync(file.fileno())\n            temporary.replace(path)\n\n    @staticmethod\n    def _validate_rgba(image: np.ndarray, frame: int) -> None:\n        if (\n            not isinstance(image, np.ndarray)\n            or image.dtype != np.float32\n            or image.ndim != 3\n            or image.shape[2] != 4\n            or min(image.shape[:2]) == 0\n        ):\n            raise ValueError(f\"Expected a float32 RGBA image at frame {frame}.\")\n        if not np.isfinite(image).all():\n            raise ValueError(f\"Non-finite pixel values at frame {frame}.\")\n\n    def _write_source(self, path: Path, source: Generator, first: int, last: int) -> None:\n        image = source(first)\n        self._validate_rgba(image, first)\n        height, width = image.shape[:2]\n        if width % 2 or height % 2:\n            raise ValueError(\"H.264 source dimensions must be even.\")\n        with write_h264(path, width, height, fps=self.FPS) as writer:\n            writer.write(image)\n            for frame in range(first + 1, last + 1):\n                image = source(frame)\n                self._validate_rgba(image, frame)\n                if image.shape != (height, width, 4):\n                    raise ValueError(f\"Inconsistent source dimensions at frame {frame}.\")\n                writer.write(image)\n\n    def _image_list(self, refs: Generator, first: int) -> list[dict]:\n        image = refs(first)\n        self._validate_rgba(image, first)\n        height, width = image.shape[:2]\n        if min(width, height) < 300 or not 0.4 <= width / height <= 2.5:\n            raise ValueError(f\"Unsupported Kling reference dimensions: {width}x{height}.\")\n\n        rgba = np.rint(np.clip(image, 0.0, 1.0) * 255.0).astype(np.uint8)\n        bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)\n        success, encoded = cv2.imencode(\".png\", bgra)\n        if not success:\n            raise RuntimeError(\"Could not encode the Kling reference image.\")\n        if encoded.nbytes > 10_000_000:\n            raise ValueError(\"Kling reference PNG exceeds 10 MB. Resize the reference image.\")\n\n        image_base64 = base64.b64encode(encoded.tobytes()).decode(\"ascii\")\n        return [{\"image_url\": image_base64}]\n\n    def generate(self) -> bool:\n        attr = lambda name: self.session.attribute(self.node, name)\n        output = attr(\"output_path\")\n        if not output:\n            raise ValueError(\"Specify an output filename.\")\n        output_path = Path(output).resolve()\n        self._validate_output_path(output_path)\n\n        api_key = os.getenv(\"KLING_API_KEY\", \"\").strip()\n        if not api_key:\n            raise RuntimeError(\"Set the KLING_API_KEY environment variable.\")\n\n        headers = {\"Authorization\": f\"Bearer {api_key}\", \"Accept\": \"application/json\"}\n        job_path = output_path.with_suffix(\".kling-task\")\n\n        if job_path.exists():\n            job = self._read_job(job_path)\n            print(f\"Resuming existing Kling task: {job['external_id']}\")\n        else:\n            prompt = (attr(\"prompt\") or \"\").strip()\n            refs = attr(\"refs\")\n            first, last = attr(\"first\"), attr(\"last\")\n\n            if not prompt:\n                raise ValueError(\"Prompt is empty.\")\n            if not isinstance(first, int) or not isinstance(last, int) or last < first:\n                raise ValueError(\"Specify a valid inclusive first/last frame range.\")\n\n            source = attr(\"base\")\n            if not callable(source):\n                source = self._source\n            if not callable(source):\n                raise RuntimeError(\"No evaluated base generator. Evaluate the node before Generate.\")\n\n            if not callable(refs):\n                refs = self._refs\n            if not callable(refs):\n                raise RuntimeError(\n                    \"No evaluated refs generator. Connect a reference input and evaluate the node before Generate.\"\n                )\n\n            images = self._image_list(refs, first)\n\n            with tempfile.TemporaryDirectory(prefix=\"kling-source-\") as temp:\n                source_path = Path(temp) / \"source.mp4\"\n                self._write_source(source_path, source, first, last)\n                base_url = self._upload(source_path, self.UPLOAD_LIFETIME)\n\n            job = {\"external_id\": uuid.uuid4().hex, \"task_id\": None}\n            payload = {\n                \"model_name\": self.MODEL,\n                \"prompt\": prompt,\n                \"mode\": \"pro\",\n                \"image_list\": images,\n                \"video_list\": [\n                    {\n                        \"video_url\": base_url,\n                        \"refer_type\": \"base\",\n                        \"keep_original_sound\": \"no\",\n                    }\n                ],\n                \"external_task_id\": job[\"external_id\"],\n            }\n\n            try:\n                self._write_job(job_path, job, reserve=True)\n            except FileExistsError:\n                raise RuntimeError(\"Another Generate reserved this output. No duplicate submitted.\") from None\n\n            try:\n                response = requests.post(\n                    self.ENDPOINT,\n                    headers=headers,\n                    json=payload,\n                    timeout=60,\n                    allow_redirects=False,\n                )\n                task = self._response_data(response)\n                task_id = task.get(\"task_id\")\n                if not isinstance(task_id, str) or not task_id:\n                    raise RuntimeError(\"Kling did not return a task ID.\")\n                job[\"task_id\"] = task_id\n                self._write_job(job_path, job)\n            except (requests.RequestException, RuntimeError) as error:\n                raise RuntimeError(\n                    f\"Kling submission not confirmed ({type(error).__name__}: {error}). \"\n                    f\"Reservation retained: {job_path}. Check the existing task before retrying.\"\n                ) from None\n\n            print(f\"Kling task submitted: {job['task_id']}\")\n\n        deadline = time.monotonic() + self.POLL_TIMEOUT\n        while time.monotonic() < deadline:\n            lookup = quote(job.get(\"task_id\") or job[\"external_id\"], safe=\"\")\n            response = requests.get(\n                f\"{self.ENDPOINT}/{lookup}\",\n                headers=headers,\n                timeout=60,\n                allow_redirects=False,\n            )\n            task = self._response_data(response)\n\n            if job.get(\"task_id\") and task.get(\"task_id\") != job[\"task_id\"]:\n                raise RuntimeError(\"Kling returned a different task; reservation retained.\")\n\n            if not job.get(\"task_id\"):\n                returned_id = (task.get(\"task_info\") or {}).get(\"external_task_id\")\n                if returned_id and returned_id != job[\"external_id\"]:\n                    raise RuntimeError(\"Kling returned a different external task ID.\")\n                task_id = task.get(\"task_id\")\n                if not isinstance(task_id, str) or not task_id:\n                    raise RuntimeError(\"Kling returned no task ID; reservation retained.\")\n                job[\"task_id\"] = task_id\n                self._write_job(job_path, job)\n\n            status = task.get(\"task_status\")\n            print(f\"Kling status: {status}\")\n\n            if status == \"succeed\":\n                break\n            if status == \"failed\":\n                job_path.unlink(missing_ok=True)\n                raise RuntimeError(f\"Kling generation failed: {task.get('task_status_msg', '')}\")\n            if status not in {\"submitted\", \"processing\"}:\n                raise RuntimeError(f\"Unknown Kling status: {status}. Reservation retained.\")\n\n            time.sleep(self.POLL_INTERVAL)\n        else:\n            raise TimeoutError(\"Kling timed out. Run Generate again to resume the same task.\")\n\n        video_url = task[\"task_result\"][\"videos\"][0][\"url\"]\n        if not isinstance(video_url, str) or not video_url.startswith(\"https://\"):\n            raise RuntimeError(\"Unexpected Kling video download URL.\")\n\n        with tempfile.TemporaryDirectory(dir=output_path.parent) as temp:\n            temp_path = Path(temp) / \"generated.mp4\"\n            with requests.get(video_url, stream=True, timeout=60) as response:\n                response.raise_for_status()\n                with temp_path.open(\"wb\") as file:\n                    shutil.copyfileobj(response.raw, file)\n\n            capture = cv2.VideoCapture(str(temp_path))\n            try:\n                success, _ = capture.read()\n                if not success:\n                    raise RuntimeError(\"Downloaded Kling video cannot be decoded.\")\n            finally:\n                capture.release()\n\n            self.clear_generated()\n            temp_path.replace(output_path)\n\n        job_path.unlink(missing_ok=True)\n        print(f\"Kling video saved to disk: {output_path}\")\n        return True\n\n    def clear_generated(self) -> None:\n        if self._capture is not None:\n            self._capture.release()\n        self._capture = None\n        self._generated_path = None\n\n    def __call__(\n        self,\n        base: Generator,\n        prompt: str,\n        output_path: Path,\n        refs: Generator,\n        first: int,\n        last: int,\n    ) -> Generator:\n        self._source = base\n        self._refs = refs\n        path = Path(output_path).resolve() if output_path else None\n\n        def render(frame: int) -> Image | None:\n            if path != self._generated_path:\n                self.clear_generated()\n\n            if path is None or not path.is_file():\n                self.clear_generated()\n                return base(frame)\n\n            if frame < first or frame > last:\n                return base(frame)\n\n            if self._capture is None:\n                self._capture = cv2.VideoCapture(str(path))\n                if not self._capture.isOpened():\n                    self.clear_generated()\n                    raise RuntimeError(f\"Cannot open video: {path}\")\n                self._generated_path = path\n\n            self._capture.set(cv2.CAP_PROP_POS_FRAMES, frame - first)\n            success, image = self._capture.read()\n            if not success:\n                return None\n\n            return cv2.cvtColor(image, cv2.COLOR_BGR2RGBA).astype(np.float32) / 255.0\n\n        return render",
   "graph": {
     "nodes": {
       "Emerald Horse": {
@@ -17,149 +17,23 @@
       "Tracker": {
         "__operator__": "Tracker",
         "tracks": {
-          "type": "literal",
-          "value": {
-            "6": [
-              111,
-              -13
-            ],
-            "7": [
-              103,
-              -21
-            ],
-            "8": [
-              92,
-              -27
-            ],
-            "9": [
-              78,
-              -30
-            ],
-            "10": [
-              64,
-              -30
-            ],
-            "11": [
-              50,
-              -27
-            ],
-            "12": [
-              39,
-              -20
-            ],
-            "13": [
-              32,
-              -11
-            ],
-            "14": [
-              29,
-              -1
-            ],
-            "15": [
-              31,
-              9
-            ],
-            "16": [
-              37,
-              18
-            ],
-            "17": [
-              47,
-              25
-            ],
-            "18": [
-              60,
-              29
-            ],
-            "19": [
-              74,
-              31
-            ],
-            "20": [
-              88,
-              28
-            ],
-            "21": [
-              100,
-              23
-            ],
-            "22": [
-              109,
-              15
-            ],
-            "23": [
-              114,
-              6
-            ],
-            "24": [
-              115,
-              -4
-            ],
-            "25": [
-              110,
-              -14
-            ],
-            "26": [
-              102,
-              -22
-            ],
-            "27": [
-              90,
-              -28
-            ],
-            "28": [
-              76,
-              -31
-            ],
-            "29": [
-              62,
-              -30
-            ],
-            "30": [
-              48,
-              -26
-            ],
-            "31": [
-              38,
-              -19
-            ],
-            "32": [
-              31,
-              -10
-            ],
-            "33": [
-              29,
-              0
-            ],
-            "1": [
-              86,
-              29
-            ],
-            "2": [
-              99,
-              24
-            ],
-            "3": [
-              108,
-              17
-            ],
-            "4": [
-              114,
-              7
-            ],
-            "5": [
-              115,
-              -3
-            ]
-          }
-        },
-        "source": {
           "type": "link",
           "value": "Emerald Horse"
         }
       },
       "Silver Opossum": {
-        "__operator__": "GPT"
+        "__operator__": "GPT",
+        "prompt": {
+          "type": "literal",
+          "value": "laundry"
+        },
+        "output_path": {
+          "type": "literal",
+          "value": {
+            "__type__": "Path",
+            "value": "examples\\laundry\\gpt_laundry.png"
+          }
+        }
       },
       "Fuchsia Dog": {
         "__operator__": "BlurVideo",
@@ -188,20 +62,6 @@
         "source": {
           "type": "link",
           "value": "Emerald Horse"
-        }
-      },
-      "Amaranth Gerbil": {
-        "__operator__": "WriteVideo",
-        "path": {
-          "type": "literal",
-          "value": {
-            "__type__": "Path",
-            "value": "OUTPUTS\\hello.mp4"
-          }
-        },
-        "source": {
-          "type": "link",
-          "value": "Apricot Crocodile"
         }
       },
       "Magenta Clam": {
@@ -248,28 +108,69 @@
         }
       },
       "Black Capybara": {
-        "__operator__": "KlingOmni3"
-      },
-      "Lavender Flamingo": {
-        "__operator__": "WriteMP4",
+        "__operator__": "KlingOmni3",
+        "prompt": {
+          "type": "literal",
+          "value": "add archive style"
+        },
         "output_path": {
           "type": "literal",
           "value": {
             "__type__": "Path",
-            "value": "OUTPUTS\\output.mp4"
+            "value": "examples\\laundry\\kling.mp4"
           }
         },
-        "first_frame": {
+        "first": {
           "type": "literal",
           "value": 1
         },
-        "last_frame": {
+        "last": {
           "type": "literal",
           "value": 23
         },
+        "refs": {
+          "type": "link",
+          "value": "Silver Opossum"
+        },
+        "base": {
+          "type": "link",
+          "value": "Amethyst Octopus"
+        }
+      },
+      "Yellow Urial": {
+        "__operator__": "WriteH246",
+        "output_path": {
+          "type": "literal",
+          "value": {
+            "__type__": "Path",
+            "value": "OUTPUTS\\echo.mp4"
+          }
+        },
+        "first": {
+          "type": "literal",
+          "value": 1
+        },
+        "last": {
+          "type": "literal",
+          "value": 24
+        },
+        "fps": {
+          "type": "literal",
+          "value": 24.0
+        },
         "source": {
           "type": "link",
-          "value": "Emerald Horse"
+          "value": "Apricot Crocodile"
+        }
+      },
+      "Amethyst Octopus": {
+        "__operator__": "ReadVideo",
+        "path": {
+          "type": "literal",
+          "value": {
+            "__type__": "Path",
+            "value": "examples\\laundry\\render\\laundry0001.png"
+          }
         }
       }
     }
