@@ -150,6 +150,10 @@ class DisplayWidget(QWidget):
         self._stack.setCurrentWidget(editor)
         self._cached_data = data
 
+    def currentWidget(self) -> QWidget:
+        """Return the active viewer, which may be reused across frames."""
+        return self._stack.currentWidget()
+
     def clear(self) -> None:
         self._stack.setCurrentWidget(self._empty)
         self.setFocusProxy(None)

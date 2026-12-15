@@ -22,15 +22,15 @@ def test_hwc_image_pixels_and_redisplay_after_clear(qtbot: QtBot, dtype: type) -
     display.display(image)
     canvas = display._stack.currentWidget()
     assert isinstance(canvas, ImageCanvas)
-    assert canvas.item.boundingRect().width() == 5
-    assert canvas.item.boundingRect().height() == 3
-    assert canvas.item._image.pixelColor(2, 1).getRgb() == expected
+    assert canvas._image_item.boundingRect().width() == 5
+    assert canvas._image_item.boundingRect().height() == 3
+    assert canvas._image_item._image.pixelColor(2, 1).getRgb() == expected
 
     display.clear()
     assert display._stack.currentWidget() is display._empty
     display.display(image)
     assert display._stack.currentWidget() is canvas
-    assert canvas.item._image.pixelColor(2, 1).getRgb() == expected
+    assert canvas._image_item._image.pixelColor(2, 1).getRgb() == expected
 
 
 def test_same_error_type_reappears_after_clear(qtbot: QtBot) -> None:

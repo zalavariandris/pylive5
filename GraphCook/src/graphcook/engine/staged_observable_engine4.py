@@ -1,12 +1,11 @@
 from __future__ import annotations
 import ast
-import pathlib
 import sys
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
 from types import ModuleType
-from typing import Callable, ClassVar, Iterable, Mapping, Self, TypedDict, Any
+from typing import Callable, ClassVar, Iterable, Mapping, NamedTuple, Self, TypedDict, Any
 from threading import Event, Thread, Lock, current_thread
 import inspect
 from dataclasses import dataclass, field
@@ -14,7 +13,9 @@ from dataclasses import dataclass, field
 from myutils.relations import ManyToOneRelation
 import networkx as nx
 from psygnal import Signal, SignalGroup
-from ..core.graph import GraphProtocol, Link
+from inspect import signature
+from typing import Any
+import traceback
 
 from ..core.execution_status import (
     ExecutionStatus, 
@@ -23,7 +24,6 @@ from ..core.execution_status import (
     RunningStatus, 
     FailedStatus
 )
-
 
 from ..core.cache import MemoryCache
 
@@ -43,71 +43,6 @@ def _public_operator_methods(operator_class: type) -> tuple[str, ...]:
 ############
 # PROVIDER #
 ############
-
-# utils
-def __simple_execute_script(script: str) -> dict[str, Callable]:
-    namespace:dict[str, Any] = {}
-    exec(script, namespace)
-    new_functions = {
-        k: v 
-        for k, v in namespace.items()
-        if callable(v)
-    }
-    return new_functions
-
-def _execute_script(script: str, *, name: str = "<script>") -> dict[str, type[BaseOperator]]:
-    """Run a script and normalize its exported callables to operator classes.
-
-    With `__all__`, exactly the listed names are exposed. Without it, the
-    public callables defined in the script itself are exposed.
-
-    Raises:
-        Exception: whatever the script raises, or ValueError for a bad `__all__`.
-    """
-    module = ModuleType(name)
-    module.__package__ = ""
-    sys.modules[name] = module
-
-    namespace: dict[str, Any] = module.__dict__
-    exec(compile(script, name, "exec", dont_inherit=True), namespace)
-
-    callables = {key: value for key, value in namespace.items() if callable(value)}
-
-    if "__all__" in namespace:
-        _validate_exported_names(namespace)
-        exported = set(namespace["__all__"])
-        selected = {key: value for key, value in callables.items() if key in exported}
-    else:
-        selected = {
-            key: value
-            for key, value in callables.items()
-            if isinstance(key, str)
-            and not key.startswith("_")
-            and getattr(value, "__module__", None) == name
-        }
-    # Keep the script namespace untouched: functions can still call one another.
-    return {
-        key: value if inspect.isclass(value) and issubclass(value, BaseOperator)
-        else operator_function(value)
-        for key, value in selected.items()
-    }
-
-def _validate_exported_names(namespace: Mapping[str, Any]) -> None:
-    """Return exported names used by `__all__`. """
-    if "__all__" not in namespace:
-        raise ValueError("__all__ is not defined in the namespace.")
-
-    names = namespace["__all__"]
-    if type(names) not in (list, tuple):
-        raise ValueError("__all__ must be a list or tuple of strings")
-    
-    for key in names:
-        if type(key) is not str:
-            raise ValueError("__all__ entries must be strings")
-        
-    for key in names:
-        if key not in namespace:
-            raise ValueError(f"__all__ references undefined name {key!r}")
 
 
 @dataclass(frozen=True)
@@ -132,7 +67,7 @@ class OperatorSignature:
 
     @staticmethod
     def from_func(func: Callable[..., Any], revision: int) -> "OperatorSignature":
-        from inspect import signature
+        
         sig = signature(func, eval_str=True)
         inlets = {
             name: InletSignature(
@@ -146,8 +81,6 @@ class OperatorSignature:
         )
 
 
-
-from typing import Any
 
 
 class Inlet:
@@ -182,7 +115,7 @@ from typing import get_type_hints
 class BaseOperator:
     """One runtime instance per node; publish persistent edits through session."""
 
-    def __init__(self, session: ExecutionSession, node: NodeId) -> None:
+    def __init__(self, session: 'ExecutionSession', node: 'NodeId') -> None:
         self.session = session
         self.node = node
 
@@ -286,6 +219,73 @@ def _unchanged_definitions(before: str, after: str) -> set[str]:
         changed.update(affected)
     return new.keys() - changed
 
+
+# utils
+def __simple_execute_script(script: str) -> dict[str, Callable]:
+    namespace:dict[str, Any] = {}
+    exec(script, namespace)
+    new_functions = {
+        k: v 
+        for k, v in namespace.items()
+        if callable(v)
+    }
+    return new_functions
+
+def _execute_script(script: str, *, name: str = "<script>") -> dict[str, type[BaseOperator]]:
+    """Run a script and normalize its exported callables to operator classes.
+
+    With `__all__`, exactly the listed names are exposed. Without it, the
+    public callables defined in the script itself are exposed.
+
+    Raises:
+        Exception: whatever the script raises, or ValueError for a bad `__all__`.
+    """
+    module = ModuleType(name)
+    module.__package__ = ""
+    sys.modules[name] = module
+
+    namespace: dict[str, Any] = module.__dict__
+    exec(compile(script, name, "exec", dont_inherit=True), namespace)
+
+    callables = {key: value for key, value in namespace.items() if callable(value)}
+
+    if "__all__" in namespace:
+        _validate_exported_names(namespace)
+        exported = set(namespace["__all__"])
+        selected = {key: value for key, value in callables.items() if key in exported}
+    else:
+        selected = {
+            key: value
+            for key, value in callables.items()
+            if isinstance(key, str)
+            and not key.startswith("_")
+            and getattr(value, "__module__", None) == name
+        }
+    # Keep the script namespace untouched: functions can still call one another.
+    return {
+        key: value if inspect.isclass(value) and issubclass(value, BaseOperator)
+        else operator_function(value)
+        for key, value in selected.items()
+    }
+
+def _validate_exported_names(namespace: Mapping[str, Any]) -> None:
+    """Return exported names used by `__all__`. """
+    if "__all__" not in namespace:
+        raise ValueError("__all__ is not defined in the namespace.")
+
+    names = namespace["__all__"]
+    if type(names) not in (list, tuple):
+        raise ValueError("__all__ must be a list or tuple of strings")
+    
+    for key in names:
+        if type(key) is not str:
+            raise ValueError("__all__ entries must be strings")
+        
+    for key in names:
+        if key not in namespace:
+            raise ValueError(f"__all__ references undefined name {key!r}")
+
+
 ##############
 # GRAPH SPEC #
 ##############
@@ -294,10 +294,12 @@ def _unchanged_definitions(before: str, after: str) -> set[str]:
 class NodeId:
     id: str
 
+class Link(NamedTuple):
+    source: NodeId
+    target: NodeId
+    inlet: str
 
 type NodeStatus = ExecutionStatus[Any]
-
-
 
 
 class NodeSpec:
@@ -382,7 +384,9 @@ class FrameBatch:
 
 
 class StagedGraphExecutorStrategy:
-    def __init__(self, *, cache_budget_bytes: int = 512 * 1024**2) -> None:
+    def __init__(self, *, 
+        cache_budget_bytes: int = 8 * 1024**3 # 8 GiB
+    ) -> None:
         self.cache = MemoryCache[NodeId, FrameCache]()
         self._budget = max(0, cache_budget_bytes)
         self._sizes: OrderedDict[FrameKey, int] = OrderedDict()
@@ -1106,7 +1110,7 @@ class ExecutionSession(Thread):
         with self._lock:
             return self._current_action_call is not None
 
-    def operator_method(self, node: NodeId, name: str) -> Callable[..., Any] | None:
+    def operator_action(self, node: NodeId, name: str) -> Callable[..., Any] | None:
         """Return a public bound method for ordinary, caller-thread invocation."""
         with self._lock:
             if (
@@ -1389,7 +1393,7 @@ class ExecutionSession(Thread):
                         if script_revision != self._script_revision or self._stop_event.is_set():
                             continue
                         self._script_status = status
-                    import traceback
+                    
                     print(f"Error executing script: {exc}")
                     traceback.print_exc()
                     self.events.script_status_changed.emit(status)

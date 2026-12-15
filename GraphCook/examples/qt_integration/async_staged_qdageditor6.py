@@ -1,5 +1,5 @@
 
-from typing import Callable, Iterable, Self, TypedDict, Any, cast
+from typing import Callable, Iterable, Self, TypeGuard, TypedDict, Any, cast
 
 import traceback
 import threading
@@ -32,7 +32,6 @@ from graphcook.engine.staged_observable_engine4 import (
 )
 from fxgui.fxwidgets import FXTimelineSlider
 
-from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDict, ValueChange
 
 
 #########################
@@ -42,13 +41,16 @@ from graphcook.core.changes import MappingChanges, ObservableValue, ObservableDi
 from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
-from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSize
+from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSignalBlocker, QSize
 from qtpy.QtCore import Qt, QAbstractListModel, QModelIndex, Signal, Slot
 from qtpy.QtWidgets import QWidget, QVBoxLayout, QPlainTextEdit, QStatusBar, QSplitter, QListView
 from qtpy.QtGui import QAction
 
 from myqtx.selection_dialog_view import SelectionDialog
-from myqtx.widgets import DisplayWidget
+from myqtx.widgets import DisplayWidget, ImageCanvas
+from myqtx.widgets.corner_pin_gizmo import CornerPinGizmo
+from myqtx.widgets.imagecanvas import PointGizmoItem
+from myqtx.widgets.points_editor import Point2D, Points, PointsEditor
 from myqtx.widgets.abstract_document_window import (
     AbstractDocumentWindow
 )
@@ -518,6 +520,22 @@ class ScriptView(QWidget):
         self._editor_widget.blockSignals(False)
 
 
+def _is_point(value: object) -> TypeGuard[Point2D]:
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and all(isinstance(coord, (int, float)) for coord in value)
+    )
+
+
+def _is_corners(value: object) -> TypeGuard[Points]:
+    return (
+        isinstance(value, tuple)
+        and len(value) == 4
+        and all(_is_point(point) for point in value)
+    )
+
+
 class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
     """Creates, fills and destroys the editor that displays a node's data."""
 
@@ -537,23 +555,99 @@ class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
                     editor.display(success.value)
                 except Exception as e:
                     editor.display(f"{e}")
+
             case DirtyStatus():
                 pass # keep the current display as is
+
+            case RunningStatus() if (
+                isinstance(editor.currentWidget(), ImageCanvas)
+                and model.nodeData(node, 0) in ("CornerPin", "Transform")
+            ):
+                # Keep the mouse grab while a drag triggers a new render.
+                pass
+
             case FailedStatus() as failed:
                 editor.display(failed.reason)
+
             case _:
                 editor.display(f"{status!r}")
+
+        # A change in the inspector invalidates the node before its next frame is ready.
+        self.setGizmoData(editor, model, node, column)
+
+    def setGizmoData(
+        self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
+    ) -> None:
+        canvas = editor.currentWidget()
+        if not isinstance(canvas, ImageCanvas):
+            return
+
+        if model.nodeData(node, 0) == "Transform":
+            handle = canvas.findChild(PointGizmoItem, "transformPosition")
+            pos = model.inletData(node, "pos", Qt.ItemDataRole.EditRole)
+            rect = canvas.image_rect()
+            if rect.isEmpty() or not _is_point(pos) or any(model.inLinks(node, "pos")):
+                if handle is not None:
+                    handle.hide()
+                return
+
+            if handle is None:
+                handle = PointGizmoItem(QPointF())
+                handle.setObjectName("transformPosition")
+                handle.setParent(canvas)
+                canvas.add_gizmo(handle)
+                handle.pointChanged.connect(
+                    lambda _: self.setModelData(editor, model, node, column)
+                )
+            x, y = pos
+            with QSignalBlocker(handle):
+                handle.setPoint(rect.center() + QPointF(x * rect.width() / 2, -y * rect.height() / 2))
+            handle.show()
+            return
+
+        gizmo = canvas.findChild(CornerPinGizmo)
+        corners = None
+        if model.nodeData(node, 0) == "CornerPin" and not any(model.inLinks(node, "corners")):
+            corners = model.inletData(node, "corners", Qt.ItemDataRole.EditRole)
+        if not _is_corners(corners):
+            if gizmo is not None:
+                gizmo.setVisible(False)
+            return
+
+        if gizmo is None:
+            gizmo = CornerPinGizmo(canvas)
+            gizmo.cornersChanged.connect(
+                lambda _: self.setModelData(editor, model, node, column)
+            )
+        with QSignalBlocker(gizmo):
+            gizmo.setCorners(corners)
+        gizmo.setVisible(True)
 
     def setModelData(
         self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
     ) -> None:
-        pass
+        canvas = editor.currentWidget()
+        if not isinstance(canvas, ImageCanvas):
+            return
+        if model.nodeData(node, 0) == "Transform":
+            handle = canvas.findChild(PointGizmoItem, "transformPosition")
+            rect = canvas.image_rect()
+            if handle is None or rect.isEmpty() or any(model.inLinks(node, "pos")):
+                return
+            delta = handle.getPoint() - rect.center()
+            pos = (2 * delta.x() / rect.width(), -2 * delta.y() / rect.height())
+            model.setInletData(node, "pos", pos, Qt.ItemDataRole.EditRole)
+            return
+
+        gizmo = canvas.findChild(CornerPinGizmo)
+        if gizmo is not None and not any(model.inLinks(node, "corners")):
+            model.setInletData(node, "corners", gizmo.getCorners(), Qt.ItemDataRole.EditRole)
 
     def destroyEditor(self, editor: QWidget) -> None:
         editor.setParent(None)  # leave the layout at once, deleteLater is deferred
         editor.deleteLater()
 
-from myqtx.widgets.points_editor import PointsEditor
+
 class StagedInspectorDelegate(NodeInspectorDelegate):
     """Show generated dictionary inputs as a read-only summary."""
     def createEditor(self, model:AbstractDAGModel, node: NodeName, inlet: InletName) -> QWidget:
@@ -561,22 +655,18 @@ class StagedInspectorDelegate(NodeInspectorDelegate):
         value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
         print(f"create editor for {node!r}, inlet {inlet!r}, value {value!r}")
 
+        if inlet == "pos" and model.nodeData(node, 0) == "Transform" and _is_point(value):
+            return PointsEditor(points=(value,), coordinate_range=(-1e6, 1e6))
+
         datatype = self._datatype(model, node, inlet)
 
         if isinstance(datatype, type) and datatype.__name__ == 'MyPoint2D':
             return PointsEditor(points=[(0.0, 0.0)])
 
-        # corners
-        if (
-            isinstance(value, tuple)
-            and len(value) == 4
-            and all(
-                isinstance(p, tuple)
-                and len(p) == 2
-                and all(isinstance(c, float) for c in p)
-                for p in value
-            )
-        ):
+        if _is_corners(value):
+            # Corner pins can extend beyond the image edges.
+            if inlet == "corners":
+                return PointsEditor(points=value, coordinate_range=(-1e6, 1e6))
             return PointsEditor(points=value)
         
         return super().createEditor(model, node, inlet)
@@ -585,6 +675,13 @@ class StagedInspectorDelegate(NodeInspectorDelegate):
     def setEditorData(
         self, model: AbstractDAGModel, node: NodeName, inlet: InletName, widget: QWidget,
     ) -> None:
+        if isinstance(widget, PointsEditor) and inlet == "pos" and model.nodeData(node, 0) == "Transform":
+            pos = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
+            if _is_point(pos):
+                with QSignalBlocker(widget):
+                    widget.setPoints((pos,))
+            return
+
         if isinstance(widget, QLabel):
             value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
             if isinstance(value, dict):
@@ -594,9 +691,17 @@ class StagedInspectorDelegate(NodeInspectorDelegate):
             
         super().setEditorData(model, node, inlet, widget)
 
+    def setModelData(
+        self, model: AbstractDAGModel, node: NodeName, key: InletName, widget: QWidget,
+    ) -> None:
+        if isinstance(widget, PointsEditor) and key == "pos" and model.nodeData(node, 0) == "Transform":
+            model.setInletData(node, key, widget.getPoints()[0], Qt.ItemDataRole.EditRole)
+            return
+        super().setModelData(model, node, key, widget)
 
-class NodeMethodPanel(QWidget):
-    """Call public operator methods normally; observe explicitly submitted work."""
+
+class NodeActionsPanel(QWidget):
+    """Call public operator actions normally; observe explicitly submitted work."""
     _refresh_requested = Signal()
     _started = Signal(object, str)
     _progress = Signal(object, str, object)
@@ -633,27 +738,27 @@ class NodeMethodPanel(QWidget):
             button.deleteLater()
         self._message.hide()
         node = self._session.current_node()
-        methods = self._session.operator_actions(node) if node is not None else ()
-        self.setVisible(bool(methods))
+        actions = self._session.operator_actions(node) if node is not None else ()
+        self.setVisible(bool(actions))
         if node is None:
             return
-        for name in methods:
+        for name in actions:
             button = QPushButton(name.replace("_", " ").title())
-            button.setEnabled(self._session.operator_method(node, name) is not None)
-            button.clicked.connect(lambda checked=False, method=name: self._invoke(node, method))
+            button.setEnabled(self._session.operator_action(node, name) is not None)
+            button.clicked.connect(lambda checked=False, action=name: self._invoke(node, action))
             self._buttons.addWidget(button)
         self.setEnabled(not self._session.action_running())
 
     def _invoke(self, node: NodeId, name: str) -> None:
         if self._session.action_running():
             return
-        method = self._session.operator_method(node, name)
-        if method is None:
+        action = self._session.operator_action(node, name)
+        if action is None:
             return
         try:
             # The operator decides whether to submit work. Do not occupy the
-            # action slot before calling a method that may submit its own action.
-            result = method()
+            # action slot before calling a action that may submit its own action.
+            result = action()
         except Exception as error:
             self._message.setText(str(error))
             traceback.print_exception(error)
@@ -740,7 +845,7 @@ class EngineView(QWidget):
         inspector._delegate = StagedInspectorDelegate(inspector)
         inspector_layout = cast(QVBoxLayout, inspector.layout())
         inspector_layout.insertWidget(
-            inspector_layout.count() - 1, NodeMethodPanel(session, inspector),
+            inspector_layout.count() - 1, NodeActionsPanel(session, inspector),
         )
         self._graphview.nodeRequested.connect(self.open_new_node_dialog)
         self._graphview.linkRequested.connect(self._add_link)
@@ -866,6 +971,7 @@ def json_decode(value):
 
         case _:
             return value
+
 
 class MainWindow(AbstractDocumentWindow[ExecutionSession],):
         file_filter = "GraphCook documents (*.cook.json)"

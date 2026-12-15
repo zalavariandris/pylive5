@@ -29,7 +29,7 @@ def main() -> None:
     try:
         first = frames.get(timeout=5)
         print(f"Rendered initial frame: {first.shape}")
-        track_forward = session.operator_method(tracker, "track_forward")
+        track_forward = session.operator_action(tracker, "track_forward")
         if track_forward is None or not track_forward():
             raise RuntimeError("Tracking action could not start")
         _, _, error = actions.get(timeout=5)
@@ -39,7 +39,7 @@ def main() -> None:
         saved = session.asdict()["graph"]["nodes"]["tracker"]
         assert "runs" not in saved and "scratch" not in saved
         print("Saved node contains tracks; instance working memory stays out of the document.")
-        clear_tracks = session.operator_method(tracker, "clear_tracks")
+        clear_tracks = session.operator_action(tracker, "clear_tracks")
         if clear_tracks is None:
             raise RuntimeError("Clear method is not available")
         clear_tracks()

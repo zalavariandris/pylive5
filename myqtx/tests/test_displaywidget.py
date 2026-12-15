@@ -39,7 +39,7 @@ def test_array_pixels_survive_source_changes(
     source[:] = 0
     canvas = display.findChild(ImageCanvas)
     assert canvas is not None and canvas.isVisible()
-    rendered = canvas.item.pixmap().toImage()
+    rendered = canvas._image_item.pixmap().toImage()
     assert (rendered.width(), rendered.height()) == (7, 5)
     assert rendered.pixelColor(6, 4).getRgb() == expected
 
@@ -52,7 +52,7 @@ def test_qt_images_are_displayed(display: DisplayWidget, use_pixmap: bool) -> No
     image.fill(Qt.GlobalColor.blue)
     canvas = display.findChild(ImageCanvas)
     assert canvas is not None and canvas.isVisible()
-    assert canvas.item.pixmap().toImage().pixelColor(12, 6) == Qt.GlobalColor.red
+    assert canvas._image_item.pixmap().toImage().pixelColor(12, 6) == Qt.GlobalColor.red
 
 
 @pytest.mark.parametrize(
@@ -72,7 +72,7 @@ def test_switching_to_text_releases_image(
     assert label is not None and label.isVisible()
     assert label.text() == expected
     assert not canvas.isVisible()
-    assert canvas.item.pixmap().isNull()
+    assert canvas._image_item.pixmap().isNull()
 
     display.display(np.zeros((600, 900, 3), dtype=np.uint8))
     assert canvas.isVisible()
@@ -127,7 +127,7 @@ def test_clear_resets_image_and_text(display: DisplayWidget) -> None:
     assert canvas is not None and label is not None
     canvas.scale(2, 2)
     display.clear()
-    assert canvas.item.pixmap().isNull()
+    assert canvas._image_item.pixmap().isNull()
     assert canvas.transform().isIdentity()
     assert display._current_viewer is None
     assert not canvas.isVisible() and label.text() == ""

@@ -7,7 +7,7 @@ from pytestqt.qtbot import QtBot
 from qtpy.QtCore import QSettings, Qt
 from qtpy.QtWidgets import QPushButton
 
-from GraphCook.examples.qt_integration.async_staged_qdageditor6 import EngineView, MainWindow, NodeMethodPanel
+from GraphCook.examples.qt_integration.async_staged_qdageditor6 import EngineView, MainWindow, NodeActionsPanel
 from graphcook.engine.staged_observable_engine4 import (
     ExecutionSession, NodeId, OperatorFunction, OperatorHandle, StagedGraphExecutorStrategy, SucceededStatus,
 )
@@ -34,7 +34,7 @@ def test_demo_renders_and_runs_bound_actions_in_the_editor(qtbot: QtBot, tmp_pat
             assert isinstance(session._operator_instances[source], OperatorFunction)
             assert not isinstance(original, OperatorFunction)
 
-        panel = window.findChild(NodeMethodPanel)
+        panel = window.findChild(NodeActionsPanel)
         assert panel is not None
         qtbot.waitUntil(lambda: any(
             button.text() == "Track Forward" and button.isVisible()
@@ -99,12 +99,12 @@ class Example(BaseOperator):
     session.set_attribute(node, "entered", entered)
     session.set_attribute(node, "release", release)
     session.set_current_node(node)
-    panel = NodeMethodPanel(session, None)
+    panel = NodeActionsPanel(session, None)
     qtbot.addWidget(panel)
     panel.show()
     session.start()
     try:
-        qtbot.waitUntil(lambda: session.operator_method(node, "write") is not None, timeout=5000)
+        qtbot.waitUntil(lambda: session.operator_action(node, "write") is not None, timeout=5000)
         qtbot.waitUntil(lambda: any(
             button.text() == "Write" and button.isVisible() and button.isEnabled()
             for button in panel.findChildren(QPushButton)

@@ -24,8 +24,11 @@ class PointsEditor(QWidget):
             ( 1.0,  1.0),
             (-1.0,  1.0),
         ),
+        *,
+        coordinate_range: tuple[float, float] = (0.0, 1.0),
     ) -> None:
         super().__init__(parent)
+        self._coordinate_range = coordinate_range
 
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -46,7 +49,7 @@ class PointsEditor(QWidget):
         y_edit = QDoubleSpinBox(row)
 
         for editor in (x_edit, y_edit):
-            editor.setRange(0.0, 1.0)
+            editor.setRange(*self._coordinate_range)
             editor.setDecimals(6)
             editor.setSingleStep(0.01)
             editor.setButtonSymbols(

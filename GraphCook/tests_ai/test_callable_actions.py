@@ -257,9 +257,9 @@ class Target(BaseOperator):
     session.start()
     wait_ready(session, node)
     assert session.operator_actions(node) == ("ordinary",)
-    assert session.operator_method(node, "ordinary")() == 42
-    assert session.operator_method(node, "_private") is None
-    assert session.operator_method(node, "signature") is None
+    assert session.operator_action(node, "ordinary")() == 42
+    assert session.operator_action(node, "_private") is None
+    assert session.operator_action(node, "signature") is None
     assert not session.action_running()
 
 
@@ -298,7 +298,7 @@ def test_example_write_method_submits_inline_writer_and_writes_requested_frames(
     session.events.action_progress.connect(lambda target, name, value: progress.append(value))
     session.start()
     wait_ready(session, node)
-    write = session.operator_method(node, "write")
+    write = session.operator_action(node, "write")
     assert write is not None and write()
     assert done.get(timeout=5) == (node, "writing", None)
     assert progress == [2, 3]
