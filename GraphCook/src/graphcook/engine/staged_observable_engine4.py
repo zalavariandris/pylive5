@@ -25,6 +25,10 @@ from ..core.execution_status import (
     FailedStatus
 )
 
+import importlib
+from pathlib import Path
+from watchfiles import watch
+
 from ..core.cache import MemoryCache
 
 EMPTY = inspect.Parameter.empty
@@ -231,7 +235,11 @@ def __simple_execute_script(script: str) -> dict[str, Callable]:
     }
     return new_functions
 
-def _execute_script(script: str, *, name: str = "<script>") -> dict[str, type[BaseOperator]]:
+def _execute_script(
+    script: str, *, 
+    session: ExecutionSession | None = None,
+    name: str = "<script>"
+) -> dict[str, type[BaseOperator]]:
     """Run a script and normalize its exported callables to operator classes.
 
     With `__all__`, exactly the listed names are exposed. Without it, the
@@ -245,6 +253,7 @@ def _execute_script(script: str, *, name: str = "<script>") -> dict[str, type[Ba
     sys.modules[name] = module
 
     namespace: dict[str, Any] = module.__dict__
+    namespace["session"] = session # inject the execution session into the script's namespace
     exec(compile(script, name, "exec", dont_inherit=True), namespace)
 
     callables = {key: value for key, value in namespace.items() if callable(value)}
@@ -764,9 +773,15 @@ class ExecutionSession(Thread):
             if operator := spec.__operator__:
                 self._operators_index.set(node, operator)
 
+        # watch modules
+        self._watched_modules: dict[Path, ModuleType] = {}
+        self._watch_threads: dict[Path, Thread] = {}
+        self._pending_module_reloads: set[str] = set()
+
         # Execution state
         self._script_status: NodeStatus = DirtyStatus()
         self._script_revision: int = 0
+
         self._graph_revision: int = 0
         self._execution_revision: int = 0
         self._operator_catalog: dict[OperatorHandle, type[BaseOperator]] = {}
@@ -890,6 +905,74 @@ class ExecutionSession(Thread):
         with self._lock:
             self._script_status = status
         self.events.script_status_changed.emit(status)
+
+    """ Watched Modules
+        stores the modules being watched for changes
+    """
+    def watch_module(self, module: ModuleType) -> None:
+        if not isinstance(module, ModuleType):
+            raise TypeError("watch_module() expects a module")
+
+        filename = getattr(module, "__file__", None)
+        if filename is None:
+            raise ValueError(f"{module.__name__!r} has no source file")
+
+        path = Path(filename).resolve()
+        if path.suffix not in {".py", ".pyw"}:
+            raise ValueError("Only Python source modules can be watched")
+
+        with self._lock:
+            if self._stop_event.is_set():
+                return
+
+            self._watched_modules[path] = module
+
+            directory = path.parent
+            if directory in self._watch_threads:
+                return
+
+            thread = Thread(
+                target=self._watch_directory,
+                args=(directory,),
+                daemon=True,
+            )
+            self._watch_threads[directory] = thread
+            thread.start()
+
+
+    def _watch_directory(self, directory: Path) -> None:
+        for changes in watch(
+            directory,
+            recursive=False,
+            stop_event=self._stop_event,
+            debounce=200,
+            rust_timeout=250,
+            raise_interrupt=False,
+        ):
+            changed_paths = {
+                Path(filename).resolve()
+                for _, filename in changes
+            }
+
+            with self._lock:
+                if self._stop_event.is_set():
+                    return
+
+                changed_modules = {
+                    module.__name__
+                    for path, module in self._watched_modules.items()
+                    if path in changed_paths
+                }
+                if not changed_modules:
+                    continue
+
+                self._pending_module_reloads.update(changed_modules)
+                self._script_revision += 1
+                self._execution_revision += 1
+                status = DirtyStatus()
+                self._script_status = status
+
+            self.events.script_status_changed.emit(status)
 
     """ Operators
         stores the available operators and their signatures
@@ -1372,16 +1455,53 @@ class ExecutionSession(Thread):
                 script_is_dirty = isinstance(self._script_status, DirtyStatus)
                 script_snapshot = self._script
                 script_revision = self._script_revision
+                module_reloads = self._pending_module_reloads.copy()
 
             if script_is_dirty: # TODO: consider using a threading.Event instead of repedatly checking the flag
                 print("Executing script...")
                 begin = time.perf_counter()
                 try:
+                    # reload watched modules
+                    importlib.invalidate_caches()
+
+                    for module_name in sorted(module_reloads):
+                        importlib.reload(sys.modules[module_name])
+
+                    # Execute the script and collect new operator classes and signatures.
                     new_classes = {
                         OperatorHandle(name): operator_class
-                        for name, operator_class in _execute_script(script_snapshot).items()
+                        for name, operator_class in _execute_script(
+                            script_snapshot,
+                            session=self,
+                        ).items()
                     }
                     unchanged = _unchanged_definitions(loaded_script, script_snapshot)
+
+                    # If any modules were reloaded, we need to check for unchanged definitions carefully.
+                    if module_reloads:
+                        # Local definitions might depend on a changed module.
+                        unchanged.clear()
+
+                        if script_snapshot == loaded_script:
+                            with self._lock:
+                                previous_classes = dict(self._operator_catalog)
+
+                            for handle, new_class in new_classes.items():
+                                old_class = previous_classes.get(handle)
+                                if old_class is None:
+                                    continue
+
+                                old_definition = getattr(old_class, "_function", old_class)
+                                new_definition = getattr(new_class, "_function", new_class)
+
+                                if (
+                                    old_definition is new_definition
+                                    and new_definition.__module__ != "<script>"
+                                    and new_definition.__module__ not in module_reloads
+                                ):
+                                    unchanged.add(handle.name)
+
+                    # Compute the new operator signatures after executing the script.
                     new_signatures = {
                         handle: operator_class.signature()
                         for handle, operator_class in new_classes.items()
@@ -1402,6 +1522,8 @@ class ExecutionSession(Thread):
                     with self._lock:
                         if script_revision != self._script_revision or self._stop_event.is_set():
                             continue
+
+                        self._pending_module_reloads.difference_update(module_reloads)
 
                         # Commit this attempt's state.
                         previous_signatures = self._operator_signatures
@@ -1520,6 +1642,15 @@ class ExecutionSession(Thread):
         if self.is_alive() and current_thread() is not self:
             self.join()
 
+        # stop all watch threads before exiting the stop method
+        with self._lock:
+            watchers = tuple(self._watch_threads.values())
+
+        for thread in watchers:
+            if thread is not current_thread():
+                thread.join()
+
     def node_status(self, node: NodeId) -> NodeStatus:
         with self._lock:
             return self._node_status.get(node, DirtyStatus())
+

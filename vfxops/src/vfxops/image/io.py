@@ -4,7 +4,7 @@ import av
 import numpy as np
 
 
-from vfxops.core import ImageRGBA
+from vfxops.image.core import ImageRGBA
 
 def read_image(path: Path) -> ImageRGBA:
     """Read image as RGBA float32.

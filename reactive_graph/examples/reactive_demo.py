@@ -10,13 +10,13 @@ from functools import partial
 from reactive_graph import edit, reactive, effect, run, trace, to_dot
 
 from pathlib import Path
-import vfxops.core
-import vfxops.merge
-import vfxops.io
-import vfxops.draw
-import vfxops.file_sequence
-ImageRGBA = vfxops.core.ImageRGBA
-FileSequence = vfxops.file_sequence.FileSequence
+import vfxops.image.core
+import vfxops.image.merge
+import vfxops.image.io
+import vfxops.image.draw
+import vfxops.image.file_sequence
+ImageRGBA = vfxops.image.core.ImageRGBA
+FileSequence = vfxops.image.file_sequence.FileSequence
 
 
 
@@ -24,11 +24,11 @@ FileSequence = vfxops.file_sequence.FileSequence
 def read_frame(video: FileSequence, frame: int) -> ImageRGBA:
     # todo: this was async!!!
     path = video.get_path(frame)
-    return vfxops.io.read_image(path)
+    return vfxops.image.io.read_image(path)
 
 @reactive
 def image_blend(A: ImageRGBA, B: ImageRGBA, strength: float) -> ImageRGBA:
-    return vfxops.merge.merge_over(A, B, mix=strength)
+    return vfxops.image.merge.merge_over(A, B, mix=strength)
 
 
 @reactive

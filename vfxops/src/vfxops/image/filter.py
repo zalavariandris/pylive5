@@ -116,7 +116,7 @@ def gaussian_blur(img: np.ndarray, size: float) -> np.ndarray:
 
     return result
 
-def clip(img: np.ndarray, min_val: float = 0.0, max_val: float = 1.0) -> np.ndarray:
+def clamp(img: np.ndarray, min_val: float = 0.0, max_val: float = 1.0) -> np.ndarray:
     """
     Clip image values to the specified range [min_val, max_val].
 

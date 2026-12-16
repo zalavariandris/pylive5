@@ -6,7 +6,7 @@ from qtpy.QtWidgets import QApplication
 from myqtx.widgets import DisplayWidget
 
 
-from vfxops.io import read_image
+from vfxops.image.io import read_image
 
 imgA = read_image("assets/SMPTE_Color_Bars.png")
 imgB = read_image("assets/IMG_0885.JPG")

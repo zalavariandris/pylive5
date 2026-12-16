@@ -5,14 +5,14 @@ from typing import Protocol
 def node(func):
     return func
 
-import vfxops.core
-import vfxops.merge
-import vfxops.io
-import vfxops.draw
-import vfxops.file_sequence
+import vfxops.image.core
+import vfxops.image.merge
+import vfxops.image.io
+import vfxops.image.draw
+import vfxops.image.file_sequence
 
-ImageRGBA = vfxops.core.ImageRGBA
-FileSequence = vfxops.file_sequence.FileSequence
+ImageRGBA = vfxops.image.core.ImageRGBA
+FileSequence = vfxops.image.file_sequence.FileSequence
 
 class Video(Protocol):
     def __call__(self, frame:int)->ImageRGBA:
@@ -25,7 +25,7 @@ def read_video(file_path:Path)->Video:
     @node
     def read_image(frame:int)->ImageRGBA:
         frame_path = seq.get_path(frame)
-        return vfxops.io.read_image(frame_path)
+        return vfxops.image.io.read_image(frame_path)
 
     return read_image
 
@@ -42,7 +42,7 @@ def merge_video(A:Video, B:Video, mix:float=0.5)->Video:
     def compute(frame:int)->ImageRGBA:
         imgA = A(frame)
         imgB = B(frame)
-        return vfxops.merge.merge_over(imgA, imgB, mix=mix)
+        return vfxops.image.merge.merge_over(imgA, imgB, mix=mix)
     return compute
 
 @node
