@@ -484,11 +484,19 @@ class ScriptView(QWidget):
         splitter.setStretchFactor(1, 0)   # list stays at its preferred size
         
         main_layout.addWidget(splitter)
-        self.setLayout(main_layout)
+        mark_dirty_button = QPushButton("Mark Script Dirty", parent=self)
+        mark_dirty_button.clicked.connect(
+            lambda: self._session.mark_script_dirty()
+        )
+        main_layout.addWidget(mark_dirty_button)
+        
         self.statusbar = QStatusBar(parent=self)
         self.statusbar.setSizeGripEnabled(False)
         self.statusbar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         main_layout.addWidget(self.statusbar)
+
+        self.setLayout(main_layout)
+
 
     def on_script_status_changed(self, new_status):
         # A queued notification may describe an older edit. Read current state.

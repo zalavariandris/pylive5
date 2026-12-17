@@ -268,8 +268,16 @@ def _execute_script(
             for key, value in callables.items()
             if isinstance(key, str)
             and not key.startswith("_")
-            and getattr(value, "__module__", None) == name
+            and (
+                getattr(value, "__module__", None) == name
+                or (
+                    inspect.isclass(value)
+                    and value is not BaseOperator
+                    and issubclass(value, BaseOperator)
+                )
+            )
         }
+        
     # Keep the script namespace untouched: functions can still call one another.
     return {
         key: value if inspect.isclass(value) and issubclass(value, BaseOperator)
@@ -832,13 +840,13 @@ class ExecutionSession(Thread):
         return {
             "version": 5,
             "strategy": self._executor.__class__.__name__,
-            "script": self._script,
+            "init": self._script,
             "graph": {"nodes": nodes},
         }
 
     @classmethod
     def fromdict(cls, data: dict) -> Self:
-        script = data["script"]
+        script = data["init"]
         nodes = data["graph"]["nodes"]
         graph: GraphSpec = nx.MultiDiGraph()
 
@@ -901,10 +909,17 @@ class ExecutionSession(Thread):
         with self._lock:
             return self._script_status
 
+    def mark_script_dirty(self) -> None:
+        with self._lock:
+            self._script_status = DirtyStatus()
+        self.events.script_status_changed.emit(self._script_status)
+    
     def _update_script_status(self, status: NodeStatus) -> None:
         with self._lock:
             self._script_status = status
         self.events.script_status_changed.emit(status)
+
+    
 
     """ Watched Modules
         stores the modules being watched for changes
@@ -1468,13 +1483,21 @@ class ExecutionSession(Thread):
                         importlib.reload(sys.modules[module_name])
 
                     # Execute the script and collect new operator classes and signatures.
+                    namespace = dict()
+                    namespace["session"] = self
+                    exec(script_snapshot, namespace)
                     new_classes = {
                         OperatorHandle(name): operator_class
-                        for name, operator_class in _execute_script(
-                            script_snapshot,
-                            session=self,
-                        ).items()
+                        for name, operator_class in namespace.items()
+                        if isinstance(operator_class, type) and issubclass(operator_class, BaseOperator)
                     }
+                    # new_classes = {
+                    #     OperatorHandle(name): operator_class
+                    #     for name, operator_class in _execute_script(
+                    #         script_snapshot,
+                    #         session=self,
+                    #     ).items()
+                    # }
                     unchanged = _unchanged_definitions(loaded_script, script_snapshot)
 
                     # If any modules were reloaded, we need to check for unchanged definitions carefully.

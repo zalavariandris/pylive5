@@ -94,6 +94,8 @@ def gaussian_blur(img: np.ndarray, size: float) -> np.ndarray:
     size : blur radius in pixels
     """
 
+    
+
     if size <= 0:
         return img
 

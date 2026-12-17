@@ -1,5 +1,5 @@
 {
-  "script": "def the_name():\n    return \"Mása\"\n    \ndef the_greeting():\n    return \"Hey\"\n    \ndef hello_world(name:str, greeting:str='Hello'):\n    return f\"{greeting} {name}!\"",
+  "init": "def the_name():\n    return \"Mása\"\n    \ndef the_greeting():\n    return \"Hey\"\n    \ndef hello_world(name:str, greeting:str='Hello'):\n    return f\"{greeting} {name}!\"",
   "graph": {
     "nodes": {
       "Indigo Salamander": {
