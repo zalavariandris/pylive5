@@ -4,6 +4,8 @@ from typing import Callable, Iterable, Self, TypeGuard, TypedDict, Any, cast
 import traceback
 import threading
 import os
+import shutil
+import subprocess
 import sys
 import json
 
@@ -21,6 +23,7 @@ from graphcook.engine.staged_observable_engine4 import (
     OperatorHandle, 
     InletSignature, 
     OperatorSignature,
+    SourceLocation,
 
     NodeStatus,
     SucceededStatus, 
@@ -38,8 +41,9 @@ from fxgui.fxwidgets import FXTimelineSlider
 # import gui components #
 #########################
 
-from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy
-from qtpy.QtGui import QColor
+from qtpy.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy
+from qtpy.QtGui import QColor, QDesktopServices
+from qtpy.QtCore import QUrl
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
 from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSignalBlocker, QSize
 from qtpy.QtCore import Qt, QAbstractListModel, QModelIndex, Signal, Slot
@@ -983,6 +987,82 @@ def json_decode(value):
 
 class MainWindow(AbstractDocumentWindow[ExecutionSession],):
         file_filter = "GraphCook documents (*.cook.json)"
+
+        def _setup_menu(self) -> None:
+            super()._setup_menu()
+            edit_menu = self.menuBar().addMenu("Edit")
+            mark_dirty = edit_menu.addAction("Mark Script Dirty")
+            mark_dirty.triggered.connect(self.markScriptDirty)
+            reveal = edit_menu.addAction("Reveal Operator Source")
+            reveal.triggered.connect(self.revealOperatorSource)
+            sublime = edit_menu.addAction("Open Operator Source in Sublime Text")
+            sublime.triggered.connect(self.openOperatorSourceInSublime)
+
+            def update_actions() -> None:
+                mark_dirty.setEnabled(self.activeDocument() is not None)
+                has_source = self._current_operator_source() is not None
+                reveal.setEnabled(has_source)
+                sublime.setEnabled(has_source)
+
+            edit_menu.aboutToShow.connect(update_actions)
+
+        def markScriptDirty(self) -> None:
+            entry = self.activeDocument()
+            if entry is not None:
+                entry.model.mark_script_dirty()
+
+        def _current_operator_source(self) -> SourceLocation | None:
+            entry = self.activeDocument()
+            if entry is None:
+                return None
+            session = entry.model
+            node = session.current_node()
+            if node is None:
+                return None
+            handle = session.operator_of(node)
+            if handle is None:
+                return None
+            signature = session.operator_signature(handle)
+            return signature.source_location if signature is not None else None
+
+        def openOperatorSourceInSublime(self) -> None:
+            location = self._current_operator_source()
+            if location is None:
+                return
+
+            executable = shutil.which("subl")
+            if executable is None and sys.platform == "win32":
+                program_files = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+                executable = shutil.which(str(program_files / "Sublime Text" / "subl.exe"))
+
+            try:
+                if executable is None:
+                    raise FileNotFoundError("Could not find Sublime Text. Add subl to your PATH.")
+                if not location.path.is_file():
+                    raise FileNotFoundError(f"Source file no longer exists: {location.path}")
+                subprocess.Popen(
+                    [executable, f"{location.path}:{location.line}"],
+                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                )
+            except OSError as exc:
+                QMessageBox.warning(self, "Open Operator Source in Sublime Text", str(exc))
+
+        def revealOperatorSource(self) -> None:
+            location = self._current_operator_source()
+            if location is None:
+                return
+            path = location.path
+            try:
+                if not path.is_file():
+                    raise FileNotFoundError(f"Source file no longer exists: {path}")
+                if sys.platform == "win32":
+                    subprocess.Popen(["explorer.exe", "/select,", str(path)])
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", "-R", str(path)])
+                elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent))):
+                    raise OSError(f"Could not open {path.parent}")
+            except OSError as exc:
+                QMessageBox.warning(self, "Reveal Operator Source", str(exc))
 
         def sizeHint(self) -> QSize:
             return QSize(2200, 720)

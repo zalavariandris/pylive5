@@ -44,9 +44,49 @@ from graphcook.engine.staged_observable_engine4 import (
 
 type LazyClip = Callable[[int], np.ndarray]
 
-@operator_function
-def hello():
-    print("Hello from lazyclip!")
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+@dataclass
+class Stroke:
+    points: list[tuple[float, float]]
+
+class AnnotateVideo(BaseOperator):
+    source = Inlet()
+    
+    def __init__(self, session, node):
+        super().__init__(session, node)
+        
+        self._strokes:list[Stroke] = [
+            Stroke([
+                (0.0,0.0),
+                (20.0,200.0)
+            ])
+        ]
+    
+    def __call__(self, source):
+        def render(frame: int):
+            img = source(frame).copy()
+
+            for stroke in self._strokes:
+                if len(stroke.points) < 2:
+                    continue
+
+                points = np.rint(stroke.points).astype(np.int32)
+
+                cv2.polylines(
+                    img,
+                    [points],
+                    isClosed=False,
+                    color=(1.0, 0.0, 0.0, 1.0),
+                    thickness=3,
+                )
+
+            return img
+
+        return render
 
 @operator_function
 def ConstantVideo(w:int=512, h:int=512):

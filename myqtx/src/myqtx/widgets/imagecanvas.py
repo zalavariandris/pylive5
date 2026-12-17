@@ -79,12 +79,11 @@ class PointGizmoItem(QGraphicsObject):
         painter.drawLine(QPointF(0, -R), QPointF(0, R))
 
 
-
-
 class NumpyImageItem(QGraphicsItem):
     """Paint an RGBA image without constructing a QPixmap per frame.
 
-    The cached uint8 array backs QImage's pixels. Both are owned by this item.
+    By default the item copies pixels into its own storage. In shared mode
+    the QImage wraps the caller's writable RGBA array for in-place editing.
     Call setImage only from the GUI thread, not concurrently with painting.
     """
 
@@ -94,7 +93,7 @@ class NumpyImageItem(QGraphicsItem):
         self._image = QImage()
         self._byte_buffer: np.ndarray | None = None
         self._float_buffer: np.ndarray | None = None
-        self._image_owner: np.ndarray | None = None
+        self._shared_data: np.ndarray | None = None
 
     def boundingRect(self) -> QRectF:
         return self._rect
@@ -102,23 +101,30 @@ class NumpyImageItem(QGraphicsItem):
     def hasImage(self) -> bool:
         return not self._image.isNull()
 
+    def sharedImage(self) -> QImage | None:
+        return self._image if self._shared_data is not None else None
+
     def clear(self) -> None:
         if not self._rect.isEmpty():
             self.prepareGeometryChange()
         self._image = QImage()
         self._rect = QRectF()
-        self._image_owner = None
+        self._shared_data = None
         self._byte_buffer = None
         self._float_buffer = None
         self.update()
 
-    def setImage(self, data: np.ndarray | QImage | QPixmap, *, channel_axis: int = -1) -> None:
+    def setImage(
+        self, data: np.ndarray | QImage | QPixmap, *, channel_axis: int = -1, shared: bool = False,
+    ) -> None:
+        if shared and not isinstance(data, np.ndarray):
+            raise TypeError("Shared images require a NumPy array")
+        shared_data = None
         if isinstance(data, QPixmap):
             data = data.toImage()
 
         if isinstance(data, QImage):
             image = data.copy()  # independent of caller's subsequent changes
-            owner = None
         elif isinstance(data, np.ndarray):
             if data.ndim == 3:
                 data = np.moveaxis(data, channel_axis, -1)
@@ -127,30 +133,35 @@ class NumpyImageItem(QGraphicsItem):
             if data.shape[0] == 0 or data.shape[1] == 0:
                 raise ValueError('Image dimensions must be positive')
 
-            if data.dtype == np.float32:
+            if data.dtype not in (np.float32, np.uint8):
+                raise TypeError(f'Expected float32 or uint8 RGBA NumPy array, got {data.dtype}')
+
+            if shared:
+                if not data.flags.c_contiguous or not data.flags.writeable:
+                    raise ValueError("Shared RGBA data must be writable and C-contiguous")
+                pixels = shared_data = data
+            elif data.dtype == np.float32:
                 if self._byte_buffer is None or self._byte_buffer.shape != data.shape:
                     self._byte_buffer = np.empty(data.shape, dtype=np.uint8)
+                if self._float_buffer is None or self._float_buffer.shape != data.shape:
                     self._float_buffer = np.empty(data.shape, dtype=np.float32)
-                assert self._float_buffer is not None
                 np.clip(data, 0.0, 1.0, out=self._float_buffer)
                 np.multiply(self._float_buffer, 255.0, out=self._float_buffer)
                 np.copyto(self._byte_buffer, self._float_buffer, casting='unsafe')
                 pixels = self._byte_buffer
-            elif data.dtype == np.uint8:
+            else:
                 # Copy into owned storage: the caller may reuse/modify data immediately.
                 if self._byte_buffer is None or self._byte_buffer.shape != data.shape:
                     self._byte_buffer = np.empty(data.shape, dtype=np.uint8)
                 np.copyto(self._byte_buffer, data)
                 pixels = self._byte_buffer
-            else:
-                raise TypeError(f'Expected float32 or uint8 RGBA NumPy array, got {data.dtype}')
 
             height, width = pixels.shape[:2]
-            owner = pixels
-            image = QImage(
-                pixels.data, width, height, pixels.strides[0],
-                QImage.Format.Format_RGBA8888,
+            fmt = (
+                QImage.Format.Format_RGBA32FPx4
+                if pixels.dtype == np.float32 else QImage.Format.Format_RGBA8888
             )
+            image = QImage(pixels.data, width, height, pixels.strides[0], fmt)
         else:
             raise TypeError(f'Unsupported image type: {type(data)!r}')
 
@@ -158,8 +169,8 @@ class NumpyImageItem(QGraphicsItem):
         if new_rect != self._rect:
             self.prepareGeometryChange()
             self._rect = new_rect
-        self._image_owner = owner
         self._image = image
+        self._shared_data = shared_data
         self.update()
 
     def paint(
@@ -172,10 +183,92 @@ class NumpyImageItem(QGraphicsItem):
             painter.drawImage(self._rect, self._image)
 
 
+import numpy as np
+from qtpy.QtCore import QPointF, QRectF, Qt, Signal
+from qtpy.QtGui import QColor, QPainter, QPen
+from qtpy.QtWidgets import QGraphicsObject, QGraphicsSceneMouseEvent, QStyleOptionGraphicsItem, QWidget
+
+
+
+class PaintGizmo(QGraphicsObject):
+    """Paint into a writable (H, W, 4) float32 or uint8 array on the GUI thread.
+
+    Left drag paints, right drag clears to transparent. Replacing the canvas
+    image deactivates this gizmo so it cannot edit a hidden image.
+    """
+
+    imageChanged = Signal()
+
+    def __init__(self, canvas: ImageCanvas, data: np.ndarray) -> None:
+        super().__init__()
+        canvas.set_image(data, shared=True)
+        self._surface = canvas.shared_image()
+        self._rect = canvas.image_rect()
+        self._pen = QPen(QColor("orange"), 12)
+        self._pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        self._last = QPointF()
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        canvas.sharedImageReleased.connect(self._detach, Qt.ConnectionType.SingleShotConnection)
+        canvas.add_gizmo(self)
+
+    def _detach(self) -> None:
+        self._surface = None
+        scene = self.scene()
+        if scene is not None:
+            scene.removeItem(self)
+
+    def boundingRect(self) -> QRectF:
+        return self._rect
+
+    def paint(
+        self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None,
+    ) -> None:
+        # The canvas image item draws the pixels. This item only handles input.
+        pass
+
+    def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        event.accept()
+        erase = event.button() == Qt.MouseButton.RightButton
+        self._pen.setColor(QColor("transparent" if erase else "orange"))
+        self._last = event.pos()
+        self._stroke(event.pos())
+
+    def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        self._stroke(event.pos())
+
+    def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        if event.pos() != self._last:
+            self._stroke(event.pos())
+
+    def _stroke(self, end: QPointF) -> None:
+        if self._surface is None:
+            return
+        start = self._last
+        painter = QPainter(self._surface)
+        try:
+            # Replace alpha too, so a transparent pen erases the destination.
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            painter.setPen(self._pen)
+            if start == end:
+                painter.drawPoint(end)
+            else:
+                painter.drawLine(start, end)
+        finally:
+            painter.end()
+
+        self._last = end
+        margin = self._pen.widthF() / 2 + 1
+        dirty = QRectF(start, end).normalized().adjusted(-margin, -margin, margin, margin)
+        self.update(dirty)
+        self.imageChanged.emit()
+
+
 class ImageCanvas(QGraphicsView):
     """Image view with wheel zoom, drag panning and F to fit."""
 
     imageRectChanged = Signal(QRectF)
+    sharedImageReleased = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -198,10 +291,20 @@ class ImageCanvas(QGraphicsView):
         """Return the image bounds in scene coordinates, independent of pan and zoom."""
         return self._image_item.sceneBoundingRect()
 
-    def set_image(self, data: np.ndarray | QImage | QPixmap, *, channel_axis: int = -1) -> None:
+    def shared_image(self) -> QImage | None:
+        """Return the editable QImage while the canvas displays a shared array."""
+        return self._image_item.sharedImage()
+
+    def set_image(
+        self, data: np.ndarray | QImage | QPixmap, *, channel_axis: int = -1, shared: bool = False,
+    ) -> None:
+        """Use shared=True to display a writable, packed RGBA array without copying."""
         first_image = not self._image_item.hasImage()
         previous = self.image_rect()
-        self._image_item.setImage(data, channel_axis=channel_axis)
+        was_shared = self.shared_image() is not None
+        self._image_item.setImage(data, channel_axis=channel_axis, shared=shared)
+        if was_shared:
+            self.sharedImageReleased.emit()
         if self.image_rect() != previous:
             self.imageRectChanged.emit(self.image_rect())
         if first_image:
@@ -227,7 +330,10 @@ class ImageCanvas(QGraphicsView):
 
     def clear(self) -> None:
         had_image = self._image_item.hasImage()
+        was_shared = self.shared_image() is not None
         self._image_item.clear()
+        if was_shared:
+            self.sharedImageReleased.emit()
         if had_image:
             self.imageRectChanged.emit(self.image_rect())
         self._scene.setSceneRect(self._image_item.boundingRect())
@@ -278,10 +384,17 @@ if __name__ == "__main__":
     # make alpha channel fully opaque
     img[..., 3] = 1.0
     canvas.set_image(img)
+    
+    
+    paint_gizmo = PaintGizmo(canvas, img)
+    canvas.add_gizmo(paint_gizmo)
+    
     point_gizmo = PointGizmoItem(QPointF(50.0, 50.0))
     point_gizmo.pointChanged.connect(lambda p: print("gizmo 1:", p))
     point_gizmo2 = PointGizmoItem(QPointF(70.0, 50.0))
     point_gizmo2.pointChanged.connect(lambda p: print("gizmo 2:", p))
     canvas.add_gizmo(point_gizmo, point_gizmo2)
+    
+    
     canvas.show()
     sys.exit(app.exec())

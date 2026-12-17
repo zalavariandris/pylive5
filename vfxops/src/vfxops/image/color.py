@@ -145,3 +145,84 @@ def grade(
     )
 
     return out
+
+from typing import Literal
+PrimaryT = Literal[
+    'Adobe (1998)', 
+    'Apple', 
+    'Best RGB', 
+    'Beta RGB', 
+    'Bruce RGB',
+    'CIE (1931)', 
+    'ColorMatch', 
+    'DCI-P3',
+    'Don RGB 4', 
+    'ECI RGB', 
+    'Ekta Space PS5',
+    'NTSC (1953)', 
+    'PAL/SECAM', 
+    'ProPhoto', 
+    'SMPTE-C',
+    'sRGB',
+    'Wide Gamut',
+    'AlexaV3LogC',
+    'Sony S-Gamut',
+    'ACES',
+    'Rec.2020',    
+    'ARRI Wide Gamut 4'
+]
+
+IlluminantT = Literal[
+    'A', "B", 'C',
+    'D50','D55',
+    'd58',
+    'D65', 'D75',
+    '9300',
+    'E',
+    'F2',
+    'F7',
+    'F11',
+    'DCI-P3',
+    'ACES'
+]
+
+ColorspaceT = Literal[
+    'sRGB',
+    'Adobe (1998)',
+    'ProPhoto',
+    'Rec.2020',
+    'DCI-P3',
+    'ACES',
+    'ARRI Wide Gamut 4'
+]
+
+def colorspace(
+    img: ImageRGBA,
+    colorspace_in: ColorspaceT,
+    illuminant_in: IlluminantT,
+    primary_in: PrimaryT,
+    colorspace_out: ColorspaceT,
+    illuminant_out: IlluminantT,
+    primary_out: PrimaryT
+) -> ImageRGBA:
+    """Convert an image from one color space to another using specified illuminants and primaries.
+    """
+    from_space = f"{colorspace_in}/{illuminant_in}/{primary_in}"
+    to_space = f"{colorspace_out}/{illuminant_out}/{primary_out}"
+    raise NotImplementedError("Color space conversion not implemented yet.")
+
+
+def ocio_colorspace(
+    img: ImageRGBA,
+    from_space: str,
+    to_space: str
+) -> ImageRGBA:
+    """Convert image between color spaces."""
+
+    # validate_image_data(img)
+
+    if from_space == to_space:
+        return img.copy()
+
+    # Placeholder for actual color space conversion logic
+    raise NotImplementedError("Color space conversion not implemented yet.")

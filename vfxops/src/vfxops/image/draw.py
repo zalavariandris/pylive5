@@ -6,6 +6,27 @@ from .core import (
 )
 
 # draw
+from typing import Annotated
+
+def colorbars(
+    size: Size,
+    barintensity: float = 1.0,
+) -> ImageRGBA:
+    ...
+
+
+
+def colorwheel(
+    size: Size,
+    centerSaturation: float = 0.0,
+    edgeSaturation: float = 1.0,
+    centerValue: float = 1.0,
+    edgeValue: float = 1.0,
+    gamma: float = 0.45,
+    rotate: Annotated[float, "Range: [-180.0, 180.0]"] = 0.0
+) -> ImageRGBA:
+    ...
+
 def checkerboard(
         size:Size, 
         square_size:int=32, 

@@ -8,7 +8,7 @@ from types import ModuleType
 from typing import Callable, ClassVar, Iterable, Mapping, NamedTuple, Self, TypedDict, Any
 from threading import Event, Thread, Lock, current_thread
 import inspect
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from myutils.relations import ManyToOneRelation
 import networkx as nx
@@ -62,11 +62,32 @@ class InletSignature:
 
 
 @dataclass(frozen=True)
+class SourceLocation:
+    """Source file and one-based starting line of a Python definition."""
+    path: Path
+    line: int
+
+
+def _source_location(definition: object) -> SourceLocation | None:
+    """Embedded scripts and built-ins may have no source file."""
+    try:
+        definition = inspect.unwrap(definition)
+        filename = inspect.getsourcefile(definition)
+        if not filename or not Path(filename).is_file():
+            return None
+        _, line = inspect.getsourcelines(definition)
+        return SourceLocation(Path(filename).resolve(), line)
+    except (OSError, TypeError, ValueError, SyntaxError):
+        return None
+
+
+@dataclass(frozen=True)
 class OperatorSignature:
     """Public operator information."""
     name: str
     inlets: dict[str, InletSignature] # todo: move this to the operator's signature
     revision: int
+    source_location: SourceLocation | None
     actions: tuple[str, ...] = ()
 
     @staticmethod
@@ -82,6 +103,7 @@ class OperatorSignature:
         }
         return OperatorSignature(
             getattr(func, "__name__", type(func).__name__), inlets, revision,
+            source_location=_source_location(func),
         )
 
 
@@ -126,18 +148,6 @@ class BaseOperator:
     def __call__(self, source: Any, **kwargs: Any) -> Any:
         return source
 
-    # @classmethod
-    # def signature(cls) -> OperatorSignature:
-    #     parameters = tuple(inspect.signature(cls.__call__, eval_str=True).parameters.values())[1:]
-    #     inlets = {
-    #         param.name: InletSignature(param.annotation, param.default)
-    #         for param in parameters
-    #         if param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
-    #     }
-    #     return OperatorSignature(
-    #         cls.__name__, inlets, revision=0, actions=_public_operator_methods(cls),
-    #     )
-
     @classmethod
     def signature(cls) -> OperatorSignature:
         inlets = {
@@ -153,6 +163,7 @@ class BaseOperator:
             name=cls.__name__,
             inlets=inlets,
             revision=0,
+            source_location=_source_location(cls),
             actions=_public_operator_methods(cls),
         )
 
@@ -163,10 +174,7 @@ class OperatorFunction(BaseOperator):
     @classmethod
     def signature(cls) -> OperatorSignature:
         signature = OperatorSignature.from_func(cls._function, revision=0)
-        return OperatorSignature(
-            signature.name, signature.inlets, signature.revision,
-            actions=_public_operator_methods(cls),
-        )
+        return replace(signature, actions=_public_operator_methods(cls))
 
     def __call__(self, **kwargs: Any) -> Any:
         return self.__class__._function(**kwargs)
@@ -1001,9 +1009,7 @@ class ExecutionSession(Thread):
             signature = self._operator_signatures.get(op)
             if signature is None:
                 return None
-            return OperatorSignature(
-                signature.name, dict(signature.inlets), signature.revision, signature.actions,
-            )
+            return replace(signature, inlets=dict(signature.inlets))
 
     def _update_operator_catalog(
         self,
@@ -1563,11 +1569,13 @@ class ExecutionSession(Thread):
                             if handle not in potentially_changed:
                                 # Keep the class and instances together for unchanged definitions.
                                 new_classes[handle] = self._operator_catalog[handle]
-                                new_signatures[handle] = previous_signatures[handle]
+                                new_signatures[handle] = replace(
+                                    previous_signatures[handle],
+                                    source_location=signature.source_location,
+                                )
                             else:
-                                new_signatures[handle] = OperatorSignature(
-                                    handle.name, signature.inlets, script_revision,
-                                    signature.actions,
+                                new_signatures[handle] = replace(
+                                    signature, name=handle.name, revision=script_revision,
                                 )
                         catalog_changes = self._update_operator_catalog(new_classes, new_signatures)
                         self._dirty_operators.update(self._nodes_using_locked(*potentially_changed))

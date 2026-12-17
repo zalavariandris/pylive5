@@ -1,10 +1,10 @@
 {
   "version": 5,
   "strategy": "StagedGraphExecutorStrategy",
-  "init": "# hotreload packages\nimport importlib\nfrom graphcook.operators import lazyclips\nimportlib.reload(lazyclips)\nsession.watch_module(lazyclips)\n\n# import operators\nfrom graphcook.operators.lazyclips import *\n\n\n# define local operators\nfrom graphcook.engine.staged_observable_engine4 import (\n    BaseOperator, Inlet,\n    operator_function\n)\n\nimport numpy as np\n\n@operator_function\ndef my_constant(width: int, height: int):\n    def render(frame:int):\n        color = (1.0,0.0,0.3,1.0)\n        img = np.zeros( (height, width, 4), dtype=np.float32 )\n        img[:,:,:] = color\n        return img\n    return render",
+  "init": "# hotreload packages\nimport importlib\nfrom graphcook.operators import lazyclips\nimportlib.reload(lazyclips)\nsession.watch_module(lazyclips)\n\n# import operators\nfrom graphcook.operators.lazyclips import *\n\n\n# define local operators\nfrom graphcook.engine.staged_observable_engine4 import (\n    BaseOperator, Inlet,\n    operator_function\n)\n\nimport numpy as np\n\n@operator_function\ndef my_constant(width: int, height: int):\n    def render(frame:int):\n        color = (1.0,0.0,0.3,1.0)\n        img = np.zeros( (height, width, 4), dtype=np.float32 )\n        img[:,:,:] = color\n        return img\n    return render\n    \n    \n",
   "graph": {
     "nodes": {
-      "Bronze Llama": {
+      "Violet Lungfish": {
         "__operator__": "ReadVideo",
         "path": {
           "type": "literal",
@@ -14,11 +14,12 @@
           }
         }
       },
-      "Tan Chameleon": {
-        "__operator__": "my_constant"
-      },
-      "Bronze Puma": {
-        "__operator__": "ConstantVideo"
+      "Maroon Hare": {
+        "__operator__": "AnnotateVideo",
+        "source": {
+          "type": "link",
+          "value": "Violet Lungfish"
+        }
       }
     }
   }
