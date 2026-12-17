@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from qtpy.QtCore import Property, QPointF, QRectF, Qt, Signal
+from qtpy.QtCore import Property, QPoint, QPointF, QRectF, Qt, Signal
 from qtpy.QtGui import QColor, QImage, QKeyEvent, QPainter, QPalette, QPen, QPixmap, QShowEvent, QWheelEvent
 from qtpy.QtWidgets import (
     QGraphicsItem,
@@ -185,6 +185,8 @@ class NumpyImageItem(QGraphicsItem):
 
 import numpy as np
 from qtpy.QtCore import QPointF, QRectF, Qt, Signal
+from qtpy.QtCore import QPoint
+from qtpy.QtGui import QMouseEvent
 from qtpy.QtGui import QColor, QPainter, QPen
 from qtpy.QtWidgets import QGraphicsObject, QGraphicsSceneMouseEvent, QStyleOptionGraphicsItem, QWidget
 
@@ -286,6 +288,7 @@ class ImageCanvas(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self._fit_pending = False
+        self._pan_pos: QPoint | None = None
 
     def image_rect(self) -> QRectF:
         """Return the image bounds in scene coordinates, independent of pan and zoom."""
@@ -373,6 +376,38 @@ class ImageCanvas(QGraphicsView):
             event.accept()
         else:
             super().keyPressEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._pan_pos = event.position().toPoint()
+            event.accept()
+            return
+
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._pan_pos is None:
+            super().mouseMoveEvent(event)
+            return
+
+        pos = event.position().toPoint()
+        delta = pos - self._pan_pos
+        self._pan_pos = pos
+
+        h = self.horizontalScrollBar()
+        v = self.verticalScrollBar()
+
+        h.setValue(h.value() - delta.x())
+        v.setValue(v.value() - delta.y())
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._pan_pos = None
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
 
 if __name__ == "__main__":
     from qtpy.QtWidgets import QApplication
