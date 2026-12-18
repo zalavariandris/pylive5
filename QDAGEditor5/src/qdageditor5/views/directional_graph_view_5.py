@@ -992,9 +992,13 @@ class DirectionalGraphView5(QFrame):
         return QSize(800, 800)
 
     # events
-    def mouseDoubleClickEvent(self, event: QMouseEvent, /):
+    def mouseDoubleClickEvent(self, event: QMouseEvent, /) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mouseDoubleClickEvent(event)
+            return
         scene_pos = self.mapToScene(event.pos())
         self.nodeRequested.emit(scene_pos, None)
+        event.accept()
 
     def paintEvent(self, event:QPaintEvent, /):
         super().paintEvent(event)
@@ -1088,29 +1092,41 @@ class DirectionalGraphView5(QFrame):
             painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        # handle mouseClick events
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._press_pos = event.pos()
-            self._pressed = True
-
-        if self._model is None:
+        if self._model is None or self._tool is not None:
+            event.ignore()
             return
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         mouse_pos = QPointF(event.pos())
+        button = event.button()
 
-        item = self.itemAt(mouse_pos)
+        if button == Qt.MouseButton.MiddleButton:
+            self._tool = PanAndZoomToolData(mouse_pos, self._pan, self._zoom)
+            event.accept()
+            return
+        if button not in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            event.ignore()
+            return
+
+        item = self.itemAt(event.pos())
+        sm = self._selection_model
+        # Both buttons make the node current without breaking an existing group.
+        if sm is not None and item is not None and item.kind == 'node':
+            node = item.item
+            if node in sm.selectedNodes():
+                sm.setCurrentNode(node)
+            else:
+                flags = GraphSelectionModel.SelectionFlag
+                sm.selectNode(node, flags.ClearAndSelect | flags.Current)
+
+        event.accept()
+        if button == Qt.MouseButton.RightButton:
+            return
+
+        self._press_pos = event.pos()
+        self._pressed = True
         match item:
-            case ('node', _):
-                _, node = item
-                if event.button() == Qt.MouseButton.LeftButton and self._selection_model is not None:
-                    # Keep a selected group intact while dragging, but make the
-                    # pressed node current even when the selection is unchanged.
-                    if node not in self._selection_model.selectedNodes():
-                        flags = GraphSelectionModel.SelectionFlag
-                        self._selection_model.selectNode(node, flags.ClearAndSelect | flags.Current)
-                    else:
-                        self._selection_model.setCurrentNode(node)
-                dragged_nodes = list(self._selection_model.selectedNodes()) if self._selection_model is not None else []
+            case ('node', node):
+                dragged_nodes = list(sm.selectedNodes()) if sm is not None else []
                 if node not in dragged_nodes:
                     dragged_nodes = [node]
 
@@ -1142,17 +1158,9 @@ class DirectionalGraphView5(QFrame):
                 self._tool = LinkingToolData(item, mouse_pos)
                 self.updateScene(self._linkSceneRect(current_link).adjusted(-2, -2, 2, 2))
 
-            case _:
-                match event.button():
-                    case Qt.MouseButton.LeftButton:
-                        self._tool = RectSelectionToolData(
-                            _start_pos=self.mapToScene(mouse_pos), 
-                            _end_pos=self.mapToScene(mouse_pos)
-                        )
-                    case Qt.MouseButton.MiddleButton:
-                        self._tool = PanAndZoomToolData(mouse_pos, self._pan, self._zoom)
-                    case Qt.MouseButton.RightButton:
-                        pass
+            case None:
+                scene_pos = self.mapToScene(mouse_pos)
+                self._tool = RectSelectionToolData(_start_pos=scene_pos, _end_pos=scene_pos)
                 
     def _update_rect_selection(self, scene_rect: QRectF, mouse_pos: QPointF) -> None:
         if self._model is None or self._selection_model is None:
@@ -1300,7 +1308,27 @@ class DirectionalGraphView5(QFrame):
                     self._selection_model.clearSelection()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._pressed:
+        button = event.button()
+        if button == Qt.MouseButton.RightButton:
+            if (
+                self._tool is None
+                and self._model is not None
+                and self._selection_model is not None
+                and self.itemAt(event.pos()) is None
+            ):
+                self._selection_model.clearSelection()
+            event.accept()
+            return
+        if button == Qt.MouseButton.MiddleButton:
+            if isinstance(self._tool, PanAndZoomToolData):
+                self._tool = None
+            event.accept()
+            return
+        if button != Qt.MouseButton.LeftButton or isinstance(self._tool, PanAndZoomToolData):
+            event.ignore()
+            return
+
+        if self._pressed:
             # Check that release is still inside the widget
             # and that the mouse didn't move too far
             threshold = 5  # pixels
@@ -1318,9 +1346,6 @@ class DirectionalGraphView5(QFrame):
                 self._tool = None
                 self.updateScene(selection_rect.united(old_rect).adjusted(-2, -2, 2, 2))
                 self._update_rect_selection(selection_rect, QPointF(event.pos()))
-
-            case PanAndZoomToolData():
-                self._tool = None
 
             case DraggingNodeToolData():
                 self._tool = None

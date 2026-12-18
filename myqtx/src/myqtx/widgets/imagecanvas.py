@@ -8,6 +8,7 @@ from qtpy.QtWidgets import (
     QGraphicsItem,
     QGraphicsObject,
     QGraphicsScene,
+    QGraphicsTextItem,
     QGraphicsView,
     QStyle,
     QStyleOptionGraphicsItem,
@@ -95,6 +96,8 @@ class NumpyImageItem(QGraphicsItem):
         self._float_buffer: np.ndarray | None = None
         self._shared_data: np.ndarray | None = None
 
+        self._info_label = QGraphicsTextItem(self)
+
     def boundingRect(self) -> QRectF:
         return self._rect
 
@@ -125,6 +128,7 @@ class NumpyImageItem(QGraphicsItem):
 
         if isinstance(data, QImage):
             image = data.copy()  # independent of caller's subsequent changes
+        
         elif isinstance(data, np.ndarray):
             if data.ndim == 3:
                 data = np.moveaxis(data, channel_axis, -1)
@@ -172,6 +176,8 @@ class NumpyImageItem(QGraphicsItem):
         self._image = image
         self._shared_data = shared_data
         self.update()
+        self._info_label.setPos(self._rect.bottomRight())
+        self._info_label.setPlainText(f"{image.width()}x{image.height()}")
 
     def paint(
         self,
@@ -181,12 +187,17 @@ class NumpyImageItem(QGraphicsItem):
     ) -> None:
         if not self._image.isNull():
             painter.drawImage(self._rect, self._image)
+            # draw a dashed line to indicate the image boundary
+            pen = QPen(Qt.GlobalColor.black)
+            pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.drawRect(self._rect)
 
 
 import numpy as np
 from qtpy.QtCore import QPointF, QRectF, Qt, Signal
 from qtpy.QtCore import QPoint
-from qtpy.QtGui import QMouseEvent
+from qtpy.QtGui import QMouseEvent, QPainterPath
 from qtpy.QtGui import QColor, QPainter, QPen
 from qtpy.QtWidgets import QGraphicsObject, QGraphicsSceneMouseEvent, QStyleOptionGraphicsItem, QWidget
 
@@ -195,23 +206,37 @@ from qtpy.QtWidgets import QGraphicsObject, QGraphicsSceneMouseEvent, QStyleOpti
 class PaintGizmo(QGraphicsObject):
     """Paint into a writable (H, W, 4) float32 or uint8 array on the GUI thread.
 
-    Left drag paints, right drag clears to transparent. Replacing the canvas
-    image deactivates this gizmo so it cannot edit a hidden image.
+    Left drag paints, right drag clears to transparent. With display_target=False
+    the canvas can display a separate preview while the target stays editable.
     """
 
     imageChanged = Signal()
+    strokeFinished = Signal()
 
-    def __init__(self, canvas: ImageCanvas, data: np.ndarray) -> None:
+    def __init__(
+        self, canvas: ImageCanvas, data: np.ndarray, *, display_target: bool = True,
+    ) -> None:
         super().__init__()
-        canvas.set_image(data, shared=True)
-        self._surface = canvas.shared_image()
-        self._rect = canvas.image_rect()
+        self._preview_enabled = not display_target
+        self._active: QPainterPath | None = None
+        self._pending: list[tuple[QPen, QPainterPath]] = []
+        if display_target:
+            canvas.set_image(data, shared=True)
+            self._surface = canvas.shared_image()
+            canvas.sharedImageReleased.connect(self._detach, Qt.ConnectionType.SingleShotConnection)
+        else:
+            # Keep the backing array alive independently of the displayed frame.
+            self._target = NumpyImageItem()
+            self._target.setImage(data, shared=True)
+            self._surface = self._target.sharedImage()
+        self._rect = QRectF(0, 0, data.shape[1], data.shape[0])
         self._pen = QPen(QColor("orange"), 12)
         self._pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        self._pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        self._preview_pen = QPen(self._pen)
         self._last = QPointF()
         self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton)
         self.setCursor(Qt.CursorShape.CrossCursor)
-        canvas.sharedImageReleased.connect(self._detach, Qt.ConnectionType.SingleShotConnection)
         canvas.add_gizmo(self)
 
     def _detach(self) -> None:
@@ -226,13 +251,40 @@ class PaintGizmo(QGraphicsObject):
     def paint(
         self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None,
     ) -> None:
-        # The canvas image item draws the pixels. This item only handles input.
-        pass
+        if not self._pending and self._active is None:
+            return
+        painter.setClipRect(self._rect, Qt.ClipOperation.IntersectClip)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for pen, path in self._pending:
+            self._drawPreview(painter, pen, path)
+        if self._active is not None:
+            self._drawPreview(painter, self._preview_pen, self._active)
+
+    @staticmethod
+    def _drawPreview(painter: QPainter, pen: QPen, path: QPainterPath) -> None:
+        painter.setPen(pen)
+        if path.isEmpty():
+            painter.drawPoint(path.currentPosition())
+        else:
+            painter.drawPath(path)
+
+    def clearPreview(self) -> None:
+        """Retire completed strokes while keeping any drag in progress."""
+        if self._pending:
+            self._pending.clear()
+            self.update()
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         event.accept()
         erase = event.button() == Qt.MouseButton.RightButton
         self._pen.setColor(QColor("transparent" if erase else "orange"))
+        if self._preview_enabled:
+            # The source pixels under an erased area arrive with the next composite.
+            self._preview_pen = QPen(self._pen)
+            if erase:
+                self._preview_pen.setColor(QColor(0, 200, 255, 180))
+            self._active = QPainterPath(event.pos())
         self._last = event.pos()
         self._stroke(event.pos())
 
@@ -242,6 +294,10 @@ class PaintGizmo(QGraphicsObject):
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if event.pos() != self._last:
             self._stroke(event.pos())
+        if self._active is not None:
+            self._pending.append((self._preview_pen, self._active))
+            self._active = None
+        self.strokeFinished.emit()
 
     def _stroke(self, end: QPointF) -> None:
         if self._surface is None:
@@ -259,6 +315,8 @@ class PaintGizmo(QGraphicsObject):
         finally:
             painter.end()
 
+        if self._active is not None and start != end:
+            self._active.lineTo(end)
         self._last = end
         margin = self._pen.widthF() / 2 + 1
         dirty = QRectF(start, end).normalized().adjusted(-margin, -margin, margin, margin)

@@ -21,6 +21,7 @@ from PIL import Image as PILImage
 from vfxops.image.io import read_image, encode_png
 from vfxops.image.file_sequence import FileSequence
 from vfxops.image.filter import gaussian_blur
+from vfxops.image.merge import merge_over
 from vfxops.image.io_video import write_h264
 
 import json
@@ -48,6 +49,34 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
+
+class Paint(BaseOperator):
+    """Composite a node-owned paint layer over each source frame."""
+
+    source = Inlet()
+    image = Inlet(np.ndarray)
+
+    def __init__(self, session: ExecutionSession, node: NodeId) -> None:
+        super().__init__(session, node)
+        if "image" not in session.attributes(node) and not any(
+            link.target == node and link.inlet == "image" for link in session.links(node)
+        ):
+            self.image = np.zeros((512, 512, 4), dtype=np.float32)
+
+    def __call__(self, source: LazyClip, image: np.ndarray) -> LazyClip:
+        def render(frame: int) -> np.ndarray:
+            background = source(frame)
+            if background.dtype == np.uint8:
+                background = background.astype(np.float32) / 255.0
+            layer = image
+            if layer.shape[:2] != background.shape[:2]:
+                h, w = background.shape[:2]
+                layer = cv2.resize(layer, (w, h), interpolation=cv2.INTER_NEAREST)
+            return merge_over(layer, background, mix=1.0)
+
+        return render
+
 
 @dataclass
 class Stroke:
@@ -242,6 +271,8 @@ class Tracker(BaseOperator):
 
 
 class WriteVideo(BaseOperator):
+    source = Inlet()
+    path = Inlet(Path)
     def __call__(
         self, source: LazyClip, path: Path|None=None, first: int = 1, last: int = 100,
     ) -> LazyClip:

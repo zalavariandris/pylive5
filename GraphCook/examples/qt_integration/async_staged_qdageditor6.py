@@ -41,8 +41,8 @@ from fxgui.fxwidgets import FXTimelineSlider
 # import gui components #
 #########################
 
-from qtpy.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy
-from qtpy.QtGui import QColor, QDesktopServices
+from qtpy.QtWidgets import QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QSizePolicy
+from qtpy.QtGui import QColor, QContextMenuEvent, QDesktopServices, QTransform
 from qtpy.QtCore import QUrl
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
 from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSignalBlocker, QSize
@@ -53,7 +53,8 @@ from qtpy.QtGui import QAction
 from myqtx.selection_dialog_view import SelectionDialog
 from myqtx.widgets import DisplayWidget, ImageCanvas
 from myqtx.widgets.corner_pin_gizmo import CornerPinGizmo
-from myqtx.widgets.imagecanvas import PointGizmoItem
+import numpy as np
+from myqtx.widgets.imagecanvas import PaintGizmo, PointGizmoItem
 from myqtx.widgets.points_editor import Point2D, Points, PointsEditor
 from myqtx.widgets.abstract_document_window import (
     AbstractDocumentWindow
@@ -206,6 +207,13 @@ class SessionGraphModel(AbstractDAGModel):
     # READ
     def nodes(self) -> Iterable[NodeName]:
         return tuple(self._mapFromSource(node_id) for node_id in self._session.nodes())
+
+    def operatorSource(self, node: NodeName) -> SourceLocation | None:
+        handle = self._session.operator_of(self._mapToSource(node))
+        if handle is None:
+            return None
+        signature = self._session.operator_signature(handle)
+        return signature.source_location if signature is not None else None
 
     def nodeColumnCount(self, node: NodeName) -> int:
         return 2
@@ -548,19 +556,76 @@ def _is_corners(value: object) -> TypeGuard[Points]:
     )
 
 
+class PaintEditor(QWidget):
+    """Display the evaluated composite and edit only the image inlet."""
+
+    def __init__(
+        self, model: AbstractDAGModel, node: NodeName, parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._model = model
+        self._node = node
+        self._image: np.ndarray | None = None
+        self._gizmo: PaintGizmo | None = None
+        self._canvas = ImageCanvas(self)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._canvas)
+
+    def setImage(self, image: np.ndarray) -> None:
+        self._canvas.set_image(image)
+        layer = self._model.inletData(self._node, "image", Qt.ItemDataRole.EditRole)
+        if not isinstance(layer, np.ndarray) or any(self._model.inLinks(self._node, "image")):
+            if self._gizmo is not None:
+                self._gizmo.hide()
+            return
+
+        if layer is not self._image:
+            if self._gizmo is not None:
+                self._canvas.remove_gizmo(self._gizmo)
+            self._image = layer
+            self._working = layer.copy()
+            self._gizmo = PaintGizmo(self._canvas, self._working, display_target=False)
+            self._gizmo.strokeFinished.connect(self.commitImage)
+
+        assert self._gizmo is not None
+        self._gizmo.clearPreview()
+        h, w = image.shape[:2]
+        self._gizmo.setTransform(QTransform.fromScale(w / layer.shape[1], h / layer.shape[0]))
+        self._gizmo.show()
+
+    def commitImage(self) -> None:
+        if any(self._model.inLinks(self._node, "image")):
+            return
+        # Publish snapshots so the worker never reads the buffer being painted.
+        self._image = self._working.copy()
+        self._model.setInletData(self._node, "image", self._image, Qt.ItemDataRole.EditRole)
+
+
 class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
     """Creates, fills and destroys the editor that displays a node's data."""
 
     def createEditor(
         self, parent: QWidget | None, model: AbstractDAGModel, node: NodeName, column: int,
-    ) -> DisplayWidget:
-        print(f"NodeDataViewer: create editor for node {node!r}, column {column!r}")
-        return DisplayWidget(parent)
+    ) -> QWidget:
+        print("Creating editor for node:", node)
+        match model.nodeData(node, 0, Qt.ItemDataRole.DisplayRole):
+            case "Paint":
+                return PaintEditor(model, node, parent)
+            case _:
+                return DisplayWidget(parent)
 
     def setEditorData(
-        self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
+        self, editor: QWidget, model: AbstractDAGModel, node: NodeName, column: int,
     ) -> None:
         status = model.nodeData(node, column, Qt.ItemDataRole.EditRole)
+        if isinstance(editor, PaintEditor):
+            if isinstance(status, SucceededStatus):
+                editor.setImage(status.value)
+            return
+
+        assert isinstance(editor, DisplayWidget)
         match status:
             case SucceededStatus() as success:
                 try:
@@ -636,8 +701,10 @@ class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
         gizmo.setVisible(True)
 
     def setModelData(
-        self, editor: DisplayWidget, model: AbstractDAGModel, node: NodeName, column: int,
+        self, editor: QWidget, model: AbstractDAGModel, node: NodeName, column: int,
     ) -> None:
+        if not isinstance(editor, DisplayWidget):
+            return
         canvas = editor.currentWidget()
         if not isinstance(canvas, ImageCanvas):
             return
@@ -663,7 +730,6 @@ class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
 class StagedInspectorDelegate(NodeInspectorDelegate):
     """Show generated dictionary inputs as a read-only summary."""
     def createEditor(self, model:AbstractDAGModel, node: NodeName, inlet: InletName) -> QWidget:
-
         value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
         print(f"create editor for {node!r}, inlet {inlet!r}, value {value!r}")
 
@@ -682,7 +748,6 @@ class StagedInspectorDelegate(NodeInspectorDelegate):
             return PointsEditor(points=value)
         
         return super().createEditor(model, node, inlet)
-
 
     def setEditorData(
         self, model: AbstractDAGModel, node: NodeName, inlet: InletName, widget: QWidget,
@@ -814,6 +879,107 @@ class NodeActionsPanel(QWidget):
             self._message.show()
 
 
+
+_SUBLIME_ACTION_TEXT = "Open Operator Source in Sublime Text"
+
+
+def _open_in_sublime(parent: QWidget, location: SourceLocation) -> None:
+    executable = shutil.which("subl")
+    if executable is None and sys.platform == "win32":
+        program_files = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        executable = shutil.which(str(program_files / "Sublime Text" / "subl.exe"))
+
+    try:
+        if executable is None:
+            raise FileNotFoundError("Could not find Sublime Text. Add subl to your PATH.")
+        if not location.path.is_file():
+            raise FileNotFoundError(f"Source file no longer exists: {location.path}")
+        subprocess.Popen(
+            [executable, f"{location.path}:{location.line}"],
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+    except OSError as exc:
+        QMessageBox.warning(parent, _SUBLIME_ACTION_TEXT, str(exc))
+
+
+class NodeGraphWithInspectorView(GraphViewWithInspector):
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        if self._model is None:
+            event.ignore()
+            return
+
+        selection = self.selectionModel()
+        if selection is None:
+            event.ignore()
+            return
+
+        if event.reason() == QContextMenuEvent.Reason.Keyboard:
+            node = selection.currentNode()
+            if node is None:
+                event.ignore()
+                return
+            rect = self._nodeSceneRect(self._nodeStyleOption(node), node)
+            global_pos = self.mapToGlobal(self.mapFromScene(rect.center()).toPoint())
+        else:
+            if self.inspector.isVisible() and self.inspector.geometry().contains(event.pos()):
+                event.ignore()
+                return
+            item = self.itemAt(event.pos())
+            if item is None or item.kind != "node":
+                event.ignore()
+                return
+            node = item.item
+            global_pos = event.globalPos()
+
+        # A keyboard or synthetic context event can arrive without a mouse press.
+        if node not in selection.selectedNodes():
+            flags = GraphSelectionModel.SelectionFlag
+            selection.selectNode(node, flags.ClearAndSelect | flags.Current)
+        else:
+            selection.setCurrentNode(node)
+
+        menu = QMenu(self)
+        try:
+            window = self.window()
+            if isinstance(window, MainWindow):
+                has_source = window._current_operator_source() is not None
+                sublime = menu.addAction(_SUBLIME_ACTION_TEXT)
+                sublime.setEnabled(has_source)
+                sublime.triggered.connect(window.openOperatorSourceInSublime)
+                reveal = menu.addAction("Reveal Operator Source")
+                reveal.setEnabled(has_source)
+                reveal.triggered.connect(window.revealOperatorSource)
+                menu.addSeparator()
+            elif isinstance(self._model, SessionGraphModel):
+                location = self._model.operatorSource(node)
+                sublime = menu.addAction(_SUBLIME_ACTION_TEXT)
+                sublime.setEnabled(location is not None)
+                if location is not None:
+                    sublime.triggered.connect(lambda: _open_in_sublime(self, location))
+                menu.addSeparator()
+            menu.addAction(self._center_nodes_action)
+            menu.addSeparator()
+            count = len(selection.selectedNodes())
+            self.deleteNodeAction.setText("Delete Node" if count == 1 else f"Delete {count} Nodes")
+            menu.addAction(self.deleteNodeAction)
+            event.accept()
+            menu.exec(global_pos)
+        finally:
+            menu.deleteLater()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.deleteNodeAction = QAction("Delete Node", self)
+        self.deleteNodeAction.setShortcut("Delete")
+        self.deleteNodeAction.triggered.connect(self.deleteSelectedNodes)
+        self.addAction(self.deleteNodeAction)
+
+    def deleteSelectedNodes(self) -> None:
+        selection = self.selectionModel()
+        if self._model is not None and selection is not None:
+            self._model.removeNodes(selection.selectedNodes())
+
+
 class EngineView(QWidget):
     _cache_refresh_requested = Signal()
     _context_changed = Signal()
@@ -849,7 +1015,7 @@ class EngineView(QWidget):
         self._graphmodel:SessionGraphModel = SessionGraphModel(session=session)
         self._selection = GraphSelectionModel(self._graphmodel)
         self._selection.currentNodeChanged.connect(self._on_current_node_changed)
-        self._graphview = GraphViewWithInspector()
+        self._graphview = NodeGraphWithInspectorView()
 
         self._graphview.setModel(self._graphmodel)
         self._graphview.setSelectionModel(self._selection)
@@ -883,10 +1049,6 @@ class EngineView(QWidget):
         splitter.setStretchFactor(1, 3)
         splitter.setStretchFactor(2, 3)
 
-        delete_node_action = QAction("Delete Node", parent=self)
-        delete_node_action.setShortcut("Delete")
-        delete_node_action.triggered.connect(lambda: self._graphmodel.removeNodes(self._selection.selectedNodes()))
-        self.addAction(delete_node_action)
 
     @Slot()
     def _refresh_context(self) -> None:
@@ -944,7 +1106,9 @@ class EngineView(QWidget):
     ) -> None:
         self._graphmodel.addLink(source, outlet, target, inlet)
 
-
+import base64
+import io
+import zlib
 import pathlib
 def json_encode(value):
     if isinstance(value, pathlib.Path):
@@ -965,6 +1129,17 @@ def json_encode(value):
     if isinstance(value, dict):
         return {k: json_encode(v) for k, v in value.items()}
 
+    if isinstance(value, np.ndarray):
+        buffer = io.BytesIO()
+        np.save(buffer, value, allow_pickle=False)
+
+        compressed = zlib.compress(buffer.getvalue())
+
+        return {
+            "__type__": "ndarray",
+            "value": base64.b64encode(compressed).decode("ascii"),
+        }
+
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
 
@@ -981,6 +1156,15 @@ def json_decode(value):
         case "tuple":
             return tuple(value["value"])
 
+        case "ndarray":
+            compressed = base64.b64decode(value["value"], validate=True)
+            data = zlib.decompress(compressed)
+
+            return np.lib.format.read_array(
+                io.BytesIO(data),
+                allow_pickle=False,
+            )
+
         case _:
             return value
 
@@ -995,7 +1179,8 @@ class MainWindow(AbstractDocumentWindow[ExecutionSession],):
             mark_dirty.triggered.connect(self.markScriptDirty)
             reveal = edit_menu.addAction("Reveal Operator Source")
             reveal.triggered.connect(self.revealOperatorSource)
-            sublime = edit_menu.addAction("Open Operator Source in Sublime Text")
+            sublime = edit_menu.addAction(_SUBLIME_ACTION_TEXT)
+            sublime.setShortcut('F12')
             sublime.triggered.connect(self.openOperatorSourceInSublime)
 
             def update_actions() -> None:
@@ -1027,25 +1212,8 @@ class MainWindow(AbstractDocumentWindow[ExecutionSession],):
 
         def openOperatorSourceInSublime(self) -> None:
             location = self._current_operator_source()
-            if location is None:
-                return
-
-            executable = shutil.which("subl")
-            if executable is None and sys.platform == "win32":
-                program_files = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-                executable = shutil.which(str(program_files / "Sublime Text" / "subl.exe"))
-
-            try:
-                if executable is None:
-                    raise FileNotFoundError("Could not find Sublime Text. Add subl to your PATH.")
-                if not location.path.is_file():
-                    raise FileNotFoundError(f"Source file no longer exists: {location.path}")
-                subprocess.Popen(
-                    [executable, f"{location.path}:{location.line}"],
-                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-                )
-            except OSError as exc:
-                QMessageBox.warning(self, "Open Operator Source in Sublime Text", str(exc))
+            if location is not None:
+                _open_in_sublime(self, location)
 
         def revealOperatorSource(self) -> None:
             location = self._current_operator_source()
