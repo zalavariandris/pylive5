@@ -29,6 +29,9 @@ from qtpy.QtGui import (
     QBrush,
     QColor,
     QCursor,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
     QFont,
     QFontMetrics,
     QFontMetricsF,
@@ -143,6 +146,7 @@ class DirectionalGraphView5(QFrame):
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setFrameShadow(QFrame.Shadow.Sunken)
+        self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._model: AbstractDAGModel | None = None
         self._model_connections = []
@@ -992,6 +996,48 @@ class DirectionalGraphView5(QFrame):
         return QSize(800, 800)
 
     # events
+    def _dropAction(self, event: QDropEvent) -> Qt.DropAction:
+        model = self._model
+        if model is None or not any(event.mimeData().hasFormat(fmt) for fmt in model.mimeTypes()):
+            return Qt.DropAction.IgnoreAction
+        allowed = event.possibleActions() & model.supportedDropActions()
+        if allowed & event.proposedAction():
+            return event.proposedAction()
+        # A file manager may propose moving a file even when copying is available.
+        if allowed & Qt.DropAction.CopyAction:
+            return Qt.DropAction.CopyAction
+        return Qt.DropAction.IgnoreAction
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        action = self._dropAction(event)
+        if action == Qt.DropAction.IgnoreAction:
+            event.ignore()
+            return
+        event.setDropAction(action)
+        event.accept()
+
+    def _dropNode(self, event: QDropEvent) -> NodeName | None:
+        item = self.itemAt(event.position().toPoint())
+        return item.item if item is not None and item.kind == "node" else None
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        action = self._dropAction(event)
+        if (self._model is not None and action != Qt.DropAction.IgnoreAction
+                and self._model.canDropMimeData(event.mimeData(), action, self._dropNode(event))):
+            event.setDropAction(action)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        action = self._dropAction(event)
+        if (self._model is not None and action != Qt.DropAction.IgnoreAction
+                and self._model.dropMimeData(event.mimeData(), action, self._dropNode(event))):
+            event.setDropAction(action)
+            event.accept()
+        else:
+            event.ignore()
+
     def mouseDoubleClickEvent(self, event: QMouseEvent, /) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             super().mouseDoubleClickEvent(event)

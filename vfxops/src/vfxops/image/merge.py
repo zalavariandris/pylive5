@@ -34,7 +34,7 @@ def merge_over(A: np.ndarray, B: np.ndarray, mix: float) -> np.ndarray:
 
     # 3. Construct the final output
     # We start with a copy of B so that the areas NOT covered by A remain untouched
-    result = A.copy()
+    result = B.copy()
     result[:h_overlap, :w_overlap] = blended_part
     
     return result

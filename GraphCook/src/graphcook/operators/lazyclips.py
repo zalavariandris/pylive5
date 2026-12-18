@@ -40,7 +40,7 @@ import requests
 
 from graphcook.engine.staged_observable_engine4 import (
     BaseOperator, ExecutionSession, Inlet, NodeId,
-    operator_function
+    action, operator_function, action
 )
 
 type LazyClip = Callable[[int], np.ndarray]
@@ -54,8 +54,8 @@ import numpy as np
 class Paint(BaseOperator):
     """Composite a node-owned paint layer over each source frame."""
 
-    source = Inlet()
     image = Inlet(np.ndarray)
+    bg = Inlet()
 
     def __init__(self, session: ExecutionSession, node: NodeId) -> None:
         super().__init__(session, node)
@@ -64,18 +64,29 @@ class Paint(BaseOperator):
         ):
             self.image = np.zeros((512, 512, 4), dtype=np.float32)
 
-    def __call__(self, source: LazyClip, image: np.ndarray) -> LazyClip:
+    def __call__(self, image: np.ndarray, bg: LazyClip|None=None) -> LazyClip:
         def render(frame: int) -> np.ndarray:
-            background = source(frame)
-            if background.dtype == np.uint8:
-                background = background.astype(np.float32) / 255.0
-            layer = image
-            if layer.shape[:2] != background.shape[:2]:
-                h, w = background.shape[:2]
-                layer = cv2.resize(layer, (w, h), interpolation=cv2.INTER_NEAREST)
-            return merge_over(layer, background, mix=1.0)
+            if bg is not None:
+                bg_img = bg(frame)
+                if bg_img.dtype == np.uint8:
+                    bg_img = bg_img.astype(np.float32) / 255.0
+                layer = image
+                if layer.shape[:2] != bg_img.shape[:2]:
+                    h, w = bg_img.shape[:2]
+                    layer = cv2.resize(layer, (w, h), interpolation=cv2.INTER_NEAREST)
+                return merge_over(layer, bg_img, mix=1.0)
+            else:
+                return image
 
         return render
+
+@operator_function
+def MergeOver(A, B, mix:float=1.0):
+    def render(frame:int):
+        imgA = A(frame)
+        imgB = B(frame)
+        return merge_over(imgA, imgB, mix)
+    return render
 
 
 @dataclass
@@ -128,7 +139,7 @@ def ConstantVideo(w:int=512, h:int=512):
 
 
 @operator_function
-def ReadVideo(path: Path) -> LazyClip:
+def Read(path: Path) -> LazyClip:
     # Loop the short demo sequence across the timeline.
     path = Path(path)
     if not path.is_absolute():
@@ -136,6 +147,7 @@ def ReadVideo(path: Path) -> LazyClip:
             if (root / path).is_file():
                 path = root / path
                 break
+            
     seq = FileSequence.from_single_frame(path)
 
     def render(frame: int) -> np.ndarray:
@@ -233,6 +245,9 @@ def CornerPin(
 
 
 class Tracker(BaseOperator):
+    source = Inlet()
+    tracks = Inlet(dict, default=None)
+
     def __call__(
         self,
         source: LazyClip,
@@ -250,24 +265,23 @@ class Tracker(BaseOperator):
 
         return render
 
-    def track_forward(self) -> bool:
+    @action
+    def track_forward(
+        self, *, source: LazyClip, tracks: dict | None = None,
+    ) -> Iterator[int]:
         start = self.session.context()
-
-        def tracking(*, source: LazyClip, tracks: dict | None = None) -> Iterator[int]:
-            keys = dict(tracks or {})
-            for frame in range(start, min(start + 10, 101)):
-                height, width = source(frame).shape[:2]
-                dx = round(width * (0.10 + 0.06 * np.sin(frame / 3)))
-                dy = round(height * 0.06 * np.cos(frame / 3))
-                keys[str(frame)] = [dx, dy]
-                self.session.set_attribute(self.node, "tracks", keys.copy())
-                self.session.set_context(frame)
-                # yield frame
-
-        return self.session.invoke_action(self.node, tracking)
+        keys = dict(tracks or {})
+        for frame in range(start, min(start + 10, 101)):
+            height, width = source(frame).shape[:2]
+            dx = round(width * (0.10 + 0.06 * np.sin(frame / 3)))
+            dy = round(height * 0.06 * np.cos(frame / 3))
+            keys[str(frame)] = [dx, dy]
+            self.tracks = keys.copy()
+            self.session.set_context(frame)
+            yield frame
 
     def clear_tracks(self) -> None:
-        self.session.set_attribute(self.node, "tracks", {})
+        self.tracks = {}
 
 
 class WriteVideo(BaseOperator):

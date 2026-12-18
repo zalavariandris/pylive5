@@ -4,7 +4,8 @@ import sys
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
-from types import ModuleType
+from functools import wraps
+from types import MethodType, ModuleType
 from typing import Callable, ClassVar, Iterable, Mapping, NamedTuple, Self, TypedDict, Any
 from threading import Event, Thread, Lock, current_thread
 import inspect
@@ -150,12 +151,18 @@ class BaseOperator:
 
     @classmethod
     def signature(cls) -> OperatorSignature:
+        # Walk bases first. Overrides keep their slot, and a non-inlet can
+        # shadow an inherited inlet without invoking its descriptor.
+        members: dict[str, Any] = {}
+        for base in reversed(cls.__mro__):
+            members.update(vars(base))
+
         inlets = {
             name: InletSignature(
                 annotation=descriptor.annotation,
                 default=descriptor.default,
             )
-            for name, descriptor in inspect.getmembers_static(cls)
+            for name, descriptor in members.items()
             if isinstance(descriptor, Inlet)
         }
 
@@ -166,6 +173,19 @@ class BaseOperator:
             source_location=_source_location(cls),
             actions=_public_operator_methods(cls),
         )
+
+
+def action(func: Callable[..., Any]) -> Callable[[BaseOperator], bool]:
+    """Submit an instance method to the session worker when called without arguments.
+
+    The worker resolves the original method's inlet parameters and emits any
+    yielded progress values. The caller gets the submission result immediately.
+    """
+    @wraps(func)
+    def submit(self: BaseOperator) -> bool:
+        return self.session.invoke_action(self.node, MethodType(func, self))
+
+    return submit
 
 
 class OperatorFunction(BaseOperator):
@@ -1028,6 +1048,7 @@ class ExecutionSession(Thread):
             operator
             for operator in new_signatures.keys() & previous.keys()
             if new_signatures[operator] != previous[operator]
+            or tuple(new_signatures[operator].inlets) != tuple(previous[operator].inlets)
         )
 
         self._operator_catalog = dict(new_classes)
@@ -1562,7 +1583,8 @@ class ExecutionSession(Thread):
                             if operator.name not in unchanged
                             or operator not in previous_signatures
                             or operator not in new_signatures
-                            or previous_signatures[operator].inlets != new_signatures[operator].inlets
+                            or tuple(previous_signatures[operator].inlets.items())
+                            != tuple(new_signatures[operator].inlets.items())
                             or previous_signatures[operator].actions != new_signatures[operator].actions
                         }
                         for handle, signature in new_signatures.items():

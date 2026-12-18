@@ -4,6 +4,7 @@ from typing import Callable, Iterable, Self, TypeGuard, TypedDict, Any, cast
 import traceback
 import threading
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -43,7 +44,7 @@ from fxgui.fxwidgets import FXTimelineSlider
 
 from qtpy.QtWidgets import QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QSizePolicy
 from qtpy.QtGui import QColor, QContextMenuEvent, QDesktopServices, QTransform
-from qtpy.QtCore import QUrl
+from qtpy.QtCore import QMimeData, QUrl
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
 from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSignalBlocker, QSize
 from qtpy.QtCore import Qt, QAbstractListModel, QModelIndex, Signal, Slot
@@ -372,6 +373,39 @@ class SessionGraphModel(AbstractDAGModel):
     def links(self) -> Iterable[DirectionalLinkId]:
         for link in self._session.links():
             yield self._mapLinkToSource(link)
+
+    # File drops
+    def mimeTypes(self) -> list[str]:
+        return ["text/uri-list"]
+
+    def supportedDropActions(self) -> Qt.DropAction:
+        return Qt.DropAction.CopyAction
+
+    @staticmethod
+    def _imagePaths(data: QMimeData) -> Iterable[pathlib.Path]:
+        extensions = {".png", ".jpg", ".jpeg", ".exr", ".tif", ".tiff", ".bmp", ".webp"}
+        for url in data.urls():
+            if url.isLocalFile():
+                path = pathlib.Path(url.toLocalFile())
+                if path.suffix.lower() in extensions and path.is_file():
+                    yield path
+
+    def canDropMimeData(
+        self, data: QMimeData, action: Qt.DropAction, node: NodeName | None,
+    ) -> bool:
+        return action == Qt.DropAction.CopyAction and any(self._imagePaths(data))
+
+    def dropMimeData(
+        self, data: QMimeData, action: Qt.DropAction, node: NodeName | None,
+    ) -> bool:
+        if action != Qt.DropAction.CopyAction:
+            return False
+        added = False
+        for path in self._imagePaths(data):
+            reader = self.addNode(OperatorHandle("Read"))
+            self.setInletData(reader, "path", path, Qt.ItemDataRole.EditRole)
+            added = True
+        return added
 
     # CREATE
     def addNode(self, handle: OperatorHandle) -> NodeName:
@@ -1109,7 +1143,6 @@ class EngineView(QWidget):
 import base64
 import io
 import zlib
-import pathlib
 def json_encode(value):
     if isinstance(value, pathlib.Path):
         return {

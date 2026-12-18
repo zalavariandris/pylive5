@@ -30,6 +30,48 @@ def completions(session: engine.ExecutionSession) -> Queue[tuple[engine.NodeId, 
     return results
 
 
+def test_action_decorator_submits_bound_method_with_inlets(
+    make_session: Callable[[str], engine.ExecutionSession],
+) -> None:
+    session = make_session('''
+from threading import current_thread
+from graphcook.engine.staged_observable_engine4 import Inlet, action
+
+@operator_function
+def Source():
+    return lambda frame: frame * 2
+
+class Target(BaseOperator):
+    source = Inlet()
+    amount = Inlet(int, default=3)
+
+    @action
+    def run(self, *, source, amount):
+        self.worker = current_thread()
+        yield source(5) + amount
+
+    def ordinary(self):
+        return current_thread()
+''')
+    source, node = engine.NodeId("source"), engine.NodeId("target")
+    session.add_node(source, engine.OperatorHandle("Source"))
+    session.add_node(node, engine.OperatorHandle("Target"))
+    session.add_link(source, node, "source")
+    progress: list[int] = []
+    session.events.action_progress.connect(lambda target, name, value: progress.append(value))
+    done = completions(session)
+    session.start()
+    operator = wait_ready(session, node)
+    assert session.operator_actions(node) == ("ordinary", "run")
+    ordinary = session.operator_action(node, "ordinary")
+    run = session.operator_action(node, "run")
+    assert ordinary is not None and ordinary() is current_thread()
+    assert run is not None and run() is True
+    assert done.get(timeout=3) == (node, "run", None)
+    assert operator.worker is session
+    assert progress == [13]
+
+
 def test_inline_function_resolves_inputs_on_worker_and_emits_progress(
     make_session: Callable[[str], engine.ExecutionSession],
 ) -> None:

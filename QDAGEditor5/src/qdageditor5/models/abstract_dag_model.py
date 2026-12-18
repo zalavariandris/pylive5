@@ -7,6 +7,7 @@ from typing import (
 )
 
 from qtpy.QtCore import (
+    QMimeData,
     QObject, 
     Qt,
     Signal,
@@ -155,6 +156,23 @@ class AbstractDAGModel(QObject, metaclass=_AbstractQObjectMeta):
     def _endResetModel(self) -> None:
         self._popOperation(ResetModelMessage)
         self.modelReset.emit()
+
+    # == DROP API ==
+    def mimeTypes(self) -> list[str]:
+        return []
+
+    def supportedDropActions(self) -> Qt.DropAction:
+        return Qt.DropAction.IgnoreAction
+
+    def canDropMimeData(
+        self, data: QMimeData, action: Qt.DropAction, node: NodeName | None,
+    ) -> bool:
+        return False
+
+    def dropMimeData(
+        self, data: QMimeData, action: Qt.DropAction, node: NodeName | None,
+    ) -> bool:
+        return False
 
     # == NODES API ==
     @abstractmethod
