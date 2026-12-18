@@ -42,6 +42,7 @@ from graphcook.engine.staged_observable_engine4 import (
     BaseOperator, ExecutionSession, Inlet, NodeId,
     action, operator_function, action
 )
+from graphcook.operators.paint_rasterizer import Stroke as PaintStroke, StrokeRenderer
 
 type LazyClip = Callable[[int], np.ndarray]
 
@@ -52,31 +53,41 @@ import numpy as np
 
 
 class Paint(BaseOperator):
-    """Composite a node-owned paint layer over each source frame."""
+    """Render normalized strokes at the requested size, optionally over a clip."""
 
-    image = Inlet(np.ndarray)
-    bg = Inlet()
+    width = Inlet(int, default=512)
+    height = Inlet(int, default=512)
+    strokes = Inlet(tuple, default=())
+    bg = Inlet(default=None)
 
     def __init__(self, session: ExecutionSession, node: NodeId) -> None:
         super().__init__(session, node)
-        if "image" not in session.attributes(node) and not any(
-            link.target == node and link.inlet == "image" for link in session.links(node)
-        ):
-            self.image = np.zeros((512, 512, 4), dtype=np.float32)
+        self._renderer = StrokeRenderer()
 
-    def __call__(self, image: np.ndarray, bg: LazyClip|None=None) -> LazyClip:
+    def __call__(
+        self,
+        width: int | Callable[[int], int] = 512,
+        height: int | Callable[[int], int] = 512,
+        strokes: tuple[PaintStroke, ...] | Callable[[int], tuple[PaintStroke, ...]] = (),
+        bg: LazyClip | None = None,
+        *,
+        image: np.ndarray | LazyClip | None = None,  # Legacy documents only.
+    ) -> LazyClip:
         def render(frame: int) -> np.ndarray:
-            if bg is not None:
-                bg_img = bg(frame)
-                if bg_img.dtype == np.uint8:
-                    bg_img = bg_img.astype(np.float32) / 255.0
-                layer = image
-                if layer.shape[:2] != bg_img.shape[:2]:
-                    h, w = bg_img.shape[:2]
-                    layer = cv2.resize(layer, (w, h), interpolation=cv2.INTER_NEAREST)
-                return merge_over(layer, bg_img, mix=1.0)
-            else:
-                return image
+            # GraphCook supplies connected inlets as frame processors.
+            w = width(frame) if callable(width) else width
+            h = height(frame) if callable(height) else height
+            paths = strokes(frame) if callable(strokes) else strokes
+            base = image(frame) if callable(image) else image
+            layer = self._renderer.render(w, h, paths, base)
+            if bg is None:
+                return layer
+            background = bg(frame)
+            if background.dtype == np.uint8:
+                background = background.astype(np.float32) / 255.0
+            if background.shape[:2] != (h, w):
+                background = cv2.resize(background, (w, h))
+            return merge_over(layer, background, mix=1.0)
 
         return render
 

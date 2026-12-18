@@ -70,6 +70,7 @@ class SourceLocation:
 
 
 def _source_location(definition: object) -> SourceLocation | None:
+    """Return the source location of a Python definition, if available."""
     """Embedded scripts and built-ins may have no source file."""
     try:
         definition = inspect.unwrap(definition)
@@ -103,12 +104,12 @@ class OperatorSignature:
             for name, param in sig.parameters.items()
         }
         return OperatorSignature(
-            getattr(func, "__name__", type(func).__name__), inlets, revision,
+            name = getattr(func, "__name__", type(func).__name__), 
+            inlets = inlets, 
+            revision = revision,
             source_location=_source_location(func),
+            actions = tuple()
         )
-
-
-
 
 class Inlet:
     def __init__(

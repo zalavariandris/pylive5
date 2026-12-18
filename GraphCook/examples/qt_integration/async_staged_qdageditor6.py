@@ -34,6 +34,7 @@ from graphcook.engine.staged_observable_engine4 import (
 
     StagedGraphExecutorStrategy
 )
+from graphcook.operators.paint_rasterizer import capture_stroke
 from fxgui.fxwidgets import FXTimelineSlider
 
 
@@ -42,8 +43,8 @@ from fxgui.fxwidgets import FXTimelineSlider
 # import gui components #
 #########################
 
-from qtpy.QtWidgets import QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QSizePolicy
-from qtpy.QtGui import QColor, QContextMenuEvent, QDesktopServices, QTransform
+from qtpy.QtWidgets import QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QSizePolicy, QSpinBox
+from qtpy.QtGui import QColor, QContextMenuEvent, QDesktopServices, QPainterPath, QPen
 from qtpy.QtCore import QMimeData, QUrl
 from qtpy.QtWidgets import QListView, QPlainTextEdit, QSplitter, QStatusBar, QVBoxLayout, QVBoxLayout, QWidget, QWidgetAction
 from qtpy.QtCore import QAbstractListModel, QObject, QPointF, QSettings, QSignalBlocker, QSize
@@ -591,7 +592,7 @@ def _is_corners(value: object) -> TypeGuard[Points]:
 
 
 class PaintEditor(QWidget):
-    """Display the evaluated composite and edit only the image inlet."""
+    """Preview mouse paths locally and publish one stroke per release."""
 
     def __init__(
         self, model: AbstractDAGModel, node: NodeName, parent: QWidget | None = None,
@@ -599,42 +600,30 @@ class PaintEditor(QWidget):
         super().__init__(parent)
         self._model = model
         self._node = node
-        self._image: np.ndarray | None = None
-        self._gizmo: PaintGizmo | None = None
         self._canvas = ImageCanvas(self)
+        self._gizmo = PaintGizmo(self._canvas)
+        self._gizmo.strokeCaptured.connect(self.commitStroke)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._canvas)
 
     def setImage(self, image: np.ndarray) -> None:
+        previous = self._canvas.image_rect()
         self._canvas.set_image(image)
-        layer = self._model.inletData(self._node, "image", Qt.ItemDataRole.EditRole)
-        if not isinstance(layer, np.ndarray) or any(self._model.inLinks(self._node, "image")):
-            if self._gizmo is not None:
-                self._gizmo.hide()
-            return
-
-        if layer is not self._image:
-            if self._gizmo is not None:
-                self._canvas.remove_gizmo(self._gizmo)
-            self._image = layer
-            self._working = layer.copy()
-            self._gizmo = PaintGizmo(self._canvas, self._working, display_target=False)
-            self._gizmo.strokeFinished.connect(self.commitImage)
-
-        assert self._gizmo is not None
+        if not previous.isEmpty() and previous != self._canvas.image_rect():
+            self._canvas.fit_image()
         self._gizmo.clearPreview()
-        h, w = image.shape[:2]
-        self._gizmo.setTransform(QTransform.fromScale(w / layer.shape[1], h / layer.shape[0]))
-        self._gizmo.show()
+        self._gizmo.setVisible(not any(self._model.inLinks(self._node, "strokes")))
 
-    def commitImage(self) -> None:
-        if any(self._model.inLinks(self._node, "image")):
+    def commitStroke(self, path: QPainterPath, pen: QPen) -> None:
+        rect = self._canvas.image_rect()
+        if rect.isEmpty() or any(self._model.inLinks(self._node, "strokes")):
             return
-        # Publish snapshots so the worker never reads the buffer being painted.
-        self._image = self._working.copy()
-        self._model.setInletData(self._node, "image", self._image, Qt.ItemDataRole.EditRole)
+        role = Qt.ItemDataRole.EditRole
+        strokes = self._model.inletData(self._node, "strokes", role)
+        stroke = capture_stroke(path, pen, int(rect.width()), int(rect.height()))
+        self._model.setInletData(self._node, "strokes", (*strokes, stroke), role)
 
 
 class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
@@ -762,10 +751,9 @@ class EagerNodeDataViewerDelegate(NodeDataViewerDelegate):
 
 
 class StagedInspectorDelegate(NodeInspectorDelegate):
-    """Show generated dictionary inputs as a read-only summary."""
+    """Provide specialized editors and summaries for GraphCook inputs."""
     def createEditor(self, model:AbstractDAGModel, node: NodeName, inlet: InletName) -> QWidget:
         value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
-        print(f"create editor for {node!r}, inlet {inlet!r}, value {value!r}")
 
         if inlet == "pos" and model.nodeData(node, 0) == "Transform" and _is_point(value):
             return PointsEditor(points=(value,), coordinate_range=(-1e6, 1e6))
@@ -781,7 +769,11 @@ class StagedInspectorDelegate(NodeInspectorDelegate):
                 return PointsEditor(points=value, coordinate_range=(-1e6, 1e6))
             return PointsEditor(points=value)
         
-        return super().createEditor(model, node, inlet)
+        editor = super().createEditor(model, node, inlet)
+        if isinstance(editor, QSpinBox) and inlet in ("width", "height") and model.nodeData(node, 0) == "Paint":
+            editor.setMinimum(1)
+            editor.setKeyboardTracking(False)
+        return editor
 
     def setEditorData(
         self, model: AbstractDAGModel, node: NodeName, inlet: InletName, widget: QWidget,
@@ -795,6 +787,10 @@ class StagedInspectorDelegate(NodeInspectorDelegate):
 
         if isinstance(widget, QLabel):
             value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
+            if inlet == "strokes" and isinstance(value, tuple):
+                widget.setText("1 stroke" if len(value) == 1 else f"{len(value)} strokes")
+                widget.setToolTip("Draw in the viewer. Right-drag to erase.")
+                return
             if isinstance(value, dict):
                 widget.setText("1 key" if len(value) == 1 else f"{len(value)} keys")
                 widget.setToolTip(str(value))
