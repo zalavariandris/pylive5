@@ -31,6 +31,9 @@ class InspectorModel(AbstractDAGModel):
     def nodes(self) -> Iterable[NodeName]:
         return tuple(self.inputs)
 
+    def nodeColumnCount(self, node: NodeName) -> int:
+        return 1
+
     def nodeData(
         self, node: NodeName, column: int, role: int = Qt.ItemDataRole.DisplayRole,
     ) -> Any:

@@ -31,12 +31,12 @@ def response(status: int, body: dict[str, Any]) -> requests.Response:
 
 @pytest.fixture
 def operator(monkeypatch: pytest.MonkeyPatch) -> Any:
-    script = json.loads(DOCUMENT.read_text(encoding="utf-8"))["script"]
+    script = json.loads(DOCUMENT.read_text(encoding="utf-8"))["init"]
     parsed = ast.parse(script)
     classes = [
         node for node in parsed.body
         if isinstance(node, ast.ClassDef)
-        and node.name in {"_KlingAPIError", "KlingOmni3"}
+        and node.name in {"_KlingAPIError", "KlingOmni3API"}
     ]
     assert len(classes) == 2
     module = ast.parse("from __future__ import annotations\n")
@@ -55,7 +55,7 @@ def operator(monkeypatch: pytest.MonkeyPatch) -> Any:
         "quote": quote,
     }
     exec(compile(module, str(DOCUMENT), "exec"), namespace)
-    operator_class = namespace["KlingOmni3"]
+    operator_class = namespace["KlingOmni3API"]
     instance = operator_class.__new__(operator_class)
     instance._image_list = Mock(return_value=[])
     instance._write_source = Mock()

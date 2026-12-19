@@ -1,12 +1,9 @@
 
 from qtpy.QtCore import QSettings
-from graphcook.gui.gui import ChefMainWindow
-
+from graphcook.gui.main import ChefMainWindow
 
 
 # Setup threading
-
-
 from types import TracebackType
 import traceback
 import threading

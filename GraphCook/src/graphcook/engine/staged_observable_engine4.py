@@ -18,7 +18,7 @@ from inspect import signature
 from typing import Any
 import traceback
 
-from ..core.execution_status import (
+from .execution_status import (
     ExecutionStatus, 
     SucceededStatus,
     DirtyStatus, 
@@ -30,7 +30,7 @@ import importlib
 from pathlib import Path
 from watchfiles import watch
 
-from ..core.cache import MemoryCache
+from .cache import MemoryCache
 
 EMPTY = inspect.Parameter.empty
 OPERATOR_ATTRIBUTE = "__operator__"
@@ -111,7 +111,7 @@ class OperatorSignature:
             actions = tuple()
         )
 
-class Inlet:
+class Property:
     def __init__(
         self,
         annotation: Any = EMPTY,
@@ -164,7 +164,7 @@ class BaseOperator:
                 default=descriptor.default,
             )
             for name, descriptor in members.items()
-            if isinstance(descriptor, Inlet)
+            if isinstance(descriptor, Property)
         }
 
         return OperatorSignature(
@@ -775,7 +775,6 @@ class SessionEvents(SignalGroup):
     # Selection: controls evaluation/display without modifying the document.
     current_node_changed = Signal()
     context_changed = Signal(int)
-
 
 
 class ExecutionSession(Thread):

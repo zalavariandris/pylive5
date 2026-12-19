@@ -98,20 +98,20 @@ class NodeInspectorDelegate(QObject):
 
         return editor
 
-    def setEditorData(self, model:AbstractDAGModel, node: NodeName, inlet: InletName, widget: QWidget) -> None:
+    def setEditorData(self, model:AbstractDAGModel, node: NodeName, inlet: InletName, editor: QWidget) -> None:
         value = model.inletData(node, inlet, Qt.ItemDataRole.EditRole)
         is_empty = value is self.EMPTY
 
-        with QSignalBlocker(widget):
-            if isinstance(widget, QPathEdit):
-                if widget.getPath() != value:
-                    widget.setPath(value)
-                effect = widget.graphicsEffect()
+        with QSignalBlocker(editor):
+            if isinstance(editor, QPathEdit):
+                if editor.getPath() != value:
+                    editor.setPath(value)
+                effect = editor.graphicsEffect()
                 if effect is not None:
                     effect.setEnabled(is_empty)
                 return
 
-            metaobject = widget.metaObject()
+            metaobject = editor.metaObject()
             if metaobject is None:
                 return
 
@@ -121,20 +121,20 @@ class NodeInspectorDelegate(QObject):
 
             if is_empty:
                 try:
-                    widget.clear()
+                    editor.clear()
                 except AttributeError:
                     pass
             else:
                 # write the value to the widget's user property
-                if user_property.read(widget) != value:
-                    user_property.write(widget, value)
+                if user_property.read(editor) != value:
+                    user_property.write(editor, value)
 
-    def setModelData(self, model:AbstractDAGModel, node: NodeName, key: InletName, widget: QWidget) -> None:
-        if isinstance(widget, QPathEdit):
-            model.setInletData(node, key, widget.getPath(), Qt.ItemDataRole.EditRole)
+    def setModelData(self, model:AbstractDAGModel, node: NodeName, key: InletName, editor: QWidget) -> None:
+        if isinstance(editor, QPathEdit):
+            model.setInletData(node, key, editor.getPath(), Qt.ItemDataRole.EditRole)
             return
 
-        metaobject = widget.metaObject()
+        metaobject = editor.metaObject()
         if metaobject is None:
             return
         
@@ -142,5 +142,8 @@ class NodeInspectorDelegate(QObject):
         if not user_property.isValid():
             return
         
-        new_value = user_property.read(widget)
+        new_value = user_property.read(editor)
         model.setInletData(node, key, new_value, Qt.ItemDataRole.EditRole)
+
+    def destroyEditor(self, model:AbstractDAGModel, node: NodeName, inlet: InletName, editor: QWidget, ) -> None:
+        editor.deleteLater()

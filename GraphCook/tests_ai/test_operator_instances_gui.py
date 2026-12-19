@@ -1,23 +1,40 @@
 """Exercise native operator actions through the real GraphCook editor."""
 
+import json
 from pathlib import Path
 from threading import Event, current_thread
 
+import pytest
 from pytestqt.qtbot import QtBot
 from qtpy.QtCore import QSettings, Qt
-from qtpy.QtWidgets import QPushButton
+from qtpy.QtWidgets import QMessageBox, QPushButton
 
-from GraphCook.examples.qt_integration.async_staged_qdageditor6 import EngineView, MainWindow, NodeActionsPanel
+from graphcook.gui.graph_panel import NodeActionsPanel
+from graphcook.gui.main import ChefMainWindow, ChefSessionView
 from graphcook.engine.staged_observable_engine4 import (
     ExecutionSession, NodeId, OperatorFunction, OperatorHandle, StagedGraphExecutorStrategy, SucceededStatus,
 )
 
 
-def test_demo_renders_and_runs_bound_actions_in_the_editor(qtbot: QtBot, tmp_path: Path) -> None:
+def test_demo_renders_and_runs_bound_actions_in_the_editor(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_on_warning(parent: object, title: str, message: str) -> None:
+        pytest.fail(f"{title}: {message}")
+
+    monkeypatch.setattr(QMessageBox, "warning", fail_on_warning)
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    window = MainWindow(settings)
+    window = ChefMainWindow(settings)
     qtbot.addWidget(window)
-    path = Path(__file__).resolve().parents[2] / "examples" / "operator_lifecycle_demo.cook.json"
+    demo = Path(__file__).resolve().parents[2] / "examples" / "operator_lifecycle_demo.cook.json"
+    data = json.loads(demo.read_text(encoding="utf-8"))
+    # This demo predates explicit registration of function operators.
+    data["init"] += (
+        "\nfrom graphcook.engine.staged_observable_engine4 import operator_function\n"
+        "Source = operator_function(Source)\n"
+    )
+    path = tmp_path / demo.name
+    path.write_text(json.dumps(data), encoding="utf-8")
     try:
         assert window.openDocument(path)
         window.show()
@@ -25,7 +42,7 @@ def test_demo_renders_and_runs_bound_actions_in_the_editor(qtbot: QtBot, tmp_pat
         assert entry is not None
         session = entry.model
         tracker, source = NodeId("tracker"), NodeId("source")
-        assert isinstance(entry.view, EngineView)
+        assert isinstance(entry.view, ChefSessionView)
         entry.view._selection.selectNode(entry.view._graphmodel._mapFromSource(tracker))
         qtbot.waitUntil(lambda: isinstance(session.node_status(tracker), SucceededStatus), timeout=5000)
         assert session.node_status(tracker).value.shape == (64, 96, 4)
@@ -99,7 +116,8 @@ class Example(BaseOperator):
     session.set_attribute(node, "entered", entered)
     session.set_attribute(node, "release", release)
     session.set_current_node(node)
-    panel = NodeActionsPanel(session, None)
+    panel = NodeActionsPanel(parent=None)
+    panel.setSession(session)
     qtbot.addWidget(panel)
     panel.show()
     session.start()

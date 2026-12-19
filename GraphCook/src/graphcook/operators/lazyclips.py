@@ -39,7 +39,7 @@ import numpy as np
 import requests
 
 from graphcook.engine.staged_observable_engine4 import (
-    BaseOperator, ExecutionSession, Inlet, NodeId,
+    BaseOperator, ExecutionSession, Property, NodeId,
     action, operator_function, action
 )
 from graphcook.operators.paint_rasterizer import Stroke as PaintStroke, StrokeRenderer
@@ -55,10 +55,10 @@ import numpy as np
 class Paint(BaseOperator):
     """Render normalized strokes at the requested size, optionally over a clip."""
 
-    width = Inlet(int, default=512)
-    height = Inlet(int, default=512)
-    strokes = Inlet(tuple, default=())
-    bg = Inlet(default=None)
+    width = Property(int, default=512)
+    height = Property(int, default=512)
+    strokes = Property(tuple, default=())
+    bg = Property(default=None)
 
     def __init__(self, session: ExecutionSession, node: NodeId) -> None:
         super().__init__(session, node)
@@ -105,7 +105,7 @@ class Stroke:
     points: list[tuple[float, float]]
 
 class AnnotateVideo(BaseOperator):
-    source = Inlet()
+    source = Property()
     
     def __init__(self, session, node):
         super().__init__(session, node)
@@ -256,8 +256,8 @@ def CornerPin(
 
 
 class Tracker(BaseOperator):
-    source = Inlet()
-    tracks = Inlet(dict, default=None)
+    source = Property()
+    tracks = Property(dict, default=None)
 
     def __call__(
         self,
@@ -296,8 +296,8 @@ class Tracker(BaseOperator):
 
 
 class WriteVideo(BaseOperator):
-    source = Inlet()
-    path = Inlet(Path)
+    source = Property()
+    path = Property(Path)
     def __call__(
         self, source: LazyClip, path: Path|None=None, first: int = 1, last: int = 100,
     ) -> LazyClip:
@@ -319,11 +319,11 @@ class WriteVideo(BaseOperator):
 
 
 class WriteH246(BaseOperator):
-    source = Inlet()
-    output_path = Inlet(Path)
-    first = Inlet(int)
-    last = Inlet(int)
-    fps = Inlet(float)
+    source = Property()
+    output_path = Property(Path)
+    first = Property(int)
+    last = Property(int)
+    fps = Property(float)
     def __call__(
         self,
         source,
@@ -356,8 +356,8 @@ type Image = np.ndarray
 type Generator = Callable[[int], Image | None]
 
 class GPT(BaseOperator):
-    prompt = Inlet(str)
-    output_path = Inlet(Path)
+    prompt = Property(str)
+    output_path = Property(Path)
     
     MODEL = "gpt-image-2.6-flare"
     def __init__(self, session, node):
@@ -481,12 +481,12 @@ class _KlingAPIError(RuntimeError):
 
 
 class KlingOmni3API(BaseOperator):
-    base = Inlet()
-    prompt = Inlet(str)
-    output_path = Inlet(Path)
-    refs = Inlet()
-    first = Inlet(int)
-    last = Inlet(int)
+    base = Property()
+    prompt = Property(str)
+    output_path = Property(Path)
+    refs = Property()
+    first = Property(int)
+    last = Property(int)
 
     MODEL = "kling-v3-omni"
     ENDPOINT = "https://api-singapore.klingai.com/v1/videos/omni-video"
@@ -996,14 +996,14 @@ class KlingOmni3CLI(BaseOperator):
                 pass
     """
 
-    base = Inlet()
-    prompt = Inlet(str, default="")
-    output_path = Inlet(Path)
-    refs = Inlet()
-    first = Inlet(int, default=1)
-    last = Inlet(int, default=90)
-    model = Inlet(str, default=DEFAULT_MODEL)
-    cli_path = Inlet(str, default="kling")
+    base = Property()
+    prompt = Property(str, default="")
+    output_path = Property(Path)
+    refs = Property()
+    first = Property(int, default=1)
+    last = Property(int, default=90)
+    model = Property(str, default=DEFAULT_MODEL)
+    cli_path = Property(str, default="kling")
 
     FPS = 30
     COMMAND_TIMEOUT = 300

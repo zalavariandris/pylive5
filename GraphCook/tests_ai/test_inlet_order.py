@@ -1,21 +1,21 @@
 from queue import Queue
 
 from graphcook.engine.staged_observable_engine4 import (
-    BaseOperator, ExecutionSession, Inlet, OperatorHandle, StagedGraphExecutorStrategy,
+    BaseOperator, ExecutionSession, Property, OperatorHandle, StagedGraphExecutorStrategy,
     operator_function,
 )
 
 
 def test_class_and_function_inlets_follow_declaration_order() -> None:
     class Parent(BaseOperator):
-        source = Inlet()
-        radius = Inlet(int)
-        obsolete = Inlet()
+        source = Property()
+        radius = Property(int)
+        obsolete = Property()
 
     class Blur(Parent):
-        radius = Inlet(float)
+        radius = Property(float)
         obsolete = None
-        amount = Inlet(float)
+        amount = Property(float)
 
     @operator_function
     def blur(source: object, radius: float, amount: float) -> object:
@@ -29,15 +29,15 @@ def test_class_and_function_inlets_follow_declaration_order() -> None:
 def test_reloading_same_script_notifies_when_only_inlet_order_changes() -> None:
     # Keep both the script revision and the inlet values unchanged.
     session = ExecutionSession(StagedGraphExecutorStrategy, script="""
-from graphcook.engine.staged_observable_engine4 import BaseOperator, Inlet
+from graphcook.engine.staged_observable_engine4 import BaseOperator, Property
 
 class Example(BaseOperator):
     if session.context() == 1:
-        source = Inlet()
-        amount = Inlet()
+        source = Property()
+        amount = Property()
     else:
-        amount = Inlet()
-        source = Inlet()
+        amount = Property()
+        source = Property()
 """)
     handle = OperatorHandle("Example")
     changes = Queue()

@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from graphcook.engine import staged_observable_engine4 as engine
-from GraphCook.tests_ai.test_staged_operator_instances import (
+from GraphCook.tests_ai.test_operator_instances import (
     instance, make_session, observe_results, operator_script, wait_for,
 )
 
@@ -35,15 +35,15 @@ def test_action_decorator_submits_bound_method_with_inlets(
 ) -> None:
     session = make_session('''
 from threading import current_thread
-from graphcook.engine.staged_observable_engine4 import Inlet, action
+from graphcook.engine.staged_observable_engine4 import action
 
 @operator_function
 def Source():
     return lambda frame: frame * 2
 
 class Target(BaseOperator):
-    source = Inlet()
-    amount = Inlet(int, default=3)
+    source = Property()
+    amount = Property(int, default=3)
 
     @action
     def run(self, *, source, amount):
@@ -78,11 +78,15 @@ def test_inline_function_resolves_inputs_on_worker_and_emits_progress(
     session = make_session('''
 from threading import current_thread
 
+@operator_function
 def source(build_threads):
     build_threads.append(current_thread())
     return lambda frame: frame * 2
 
 class Target(BaseOperator):
+    source = Property()
+    amount = Property(int, default=7)
+
     def __call__(self, source, amount=7):
         return source
 ''')
@@ -218,6 +222,7 @@ def test_action_input_samples_do_not_poison_cache_after_its_own_edits(
     make_session: Callable[[str], engine.ExecutionSession],
 ) -> None:
     session = make_session('''
+@operator_function
 def source(offset=0):
     return lambda frame: offset + frame
 
@@ -312,14 +317,14 @@ def test_example_write_method_submits_inline_writer_and_writes_requested_frames(
     data = json.loads(path.read_text(encoding="utf-8"))
     # Exercise the actual writer without importing unrelated optional blur models.
     definition = next(
-        item for item in ast.parse(data["script"]).body
+        item for item in ast.parse(data["init"]).body
         if isinstance(item, ast.ClassDef) and item.name == "WriteVideo"
     )
     script = (
         "from pathlib import Path\nfrom collections.abc import Callable, Iterator\n"
-        "import numpy as np\nfrom vfxops.io import encode_png\n"
+        "import numpy as np\nfrom vfxops.image.io import encode_png\n"
         "type Video = Callable[[int], np.ndarray]\n"
-        + ast.get_source_segment(data["script"], definition)
+        + ast.get_source_segment(data["init"], definition)
     )
     session = make_session(script)
     node = engine.NodeId("write")

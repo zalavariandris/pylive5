@@ -7,7 +7,7 @@ from textwrap import dedent
 
 
 def test_eager_engine():
-    from graphcook.core.observable_graph import ObservableGraph
+    from myutils.observable_graph import ObservableGraph
 
 
     engine = EagerEngine(dedent("""

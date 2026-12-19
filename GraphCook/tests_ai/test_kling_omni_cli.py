@@ -9,12 +9,12 @@ import numpy as np
 import pytest
 
 from graphcook.engine.staged_observable_engine4 import NodeId, _execute_script
-from graphcook.operators import kling_omni_cli as cli
+from graphcook.operators import lazyclips as cli
 
 
 @pytest.fixture
-def operator(monkeypatch: pytest.MonkeyPatch) -> cli.KlingOmniCLIOperator:
-    instance = cli.KlingOmniCLIOperator(Mock(), NodeId("kling"))
+def operator(monkeypatch: pytest.MonkeyPatch) -> cli.KlingOmni3CLI:
+    instance = cli.KlingOmni3CLI(Mock(), NodeId("kling"))
     monkeypatch.setattr(instance, "_cli_command", Mock(return_value=["node", "kling.js"]))
     monkeypatch.setattr(instance, "_check_model", Mock())
     monkeypatch.setattr(instance, "_write_source", Mock())
@@ -26,7 +26,7 @@ def operator(monkeypatch: pytest.MonkeyPatch) -> cli.KlingOmniCLIOperator:
 
 
 def generation(
-    operator: cli.KlingOmniCLIOperator, path: Path, prompt: str = "Laundry",
+    operator: cli.KlingOmni3CLI, path: Path, prompt: str = "Laundry",
 ) -> list[str]:
     image = np.zeros((2, 2, 4), dtype=np.float32)
     return list(operator._generate(
@@ -37,8 +37,8 @@ def generation(
 
 def test_script_subclass_is_discovered() -> None:
     exports = _execute_script('''
-from graphcook.operators.kling_omni_cli import KlingOmniCLIOperator
-class KlingOmniCLI(KlingOmniCLIOperator):
+from graphcook.operators.lazyclips import KlingOmni3CLI as _Base
+class KlingOmniCLI(_Base):
     pass
 ''', name="_test_cli_registration")
     assert set(exports) == {"KlingOmniCLI"}
@@ -56,7 +56,7 @@ def test_windows_npm_shim_runs_node_directly(tmp_path: Path, monkeypatch: pytest
     entry.write_text("// mock entry")
     (package / "package.json").write_text(json.dumps({"bin": {"kling": "dist/cli.js"}}))
     monkeypatch.setattr(cli.shutil, "which", lambda name: str(shim) if name == "kling" else "node.exe")
-    assert cli.KlingOmniCLIOperator._cli_command("kling") == ["node.exe", str(entry.resolve())]
+    assert cli.KlingOmni3CLI._cli_command("kling") == ["node.exe", str(entry.resolve())]
 
 
 def test_process_receives_literal_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -65,7 +65,7 @@ def test_process_receives_literal_arguments(monkeypatch: pytest.MonkeyPatch) -> 
         [], 0, json.dumps({"ok": True, "body": {"generationId": "id"}}), "",
     ))
     monkeypatch.setattr(cli.subprocess, "run", run)
-    result = cli.KlingOmniCLIOperator._run_cli(["node", "kling.js"], ["omni_ref_video", prompt])
+    result = cli.KlingOmni3CLI._run_cli(["node", "kling.js"], ["omni_ref_video", prompt])
     assert result == {"generationId": "id"}
     assert run.call_args.args[0] == ["node", "kling.js", "omni_ref_video", prompt, "--quiet"]
     assert run.call_args.kwargs["shell"] is False
@@ -76,8 +76,8 @@ def test_cli_error_retains_explanation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli.subprocess, "run", Mock(return_value=subprocess.CompletedProcess(
         [], 1, json.dumps({"ok": False, "body": {"code": "TASK.PointNotEnough"}}), "Insufficient credits",
     )))
-    with pytest.raises(cli._CLIError, match="Insufficient credits") as caught:
-        cli.KlingOmniCLIOperator._run_cli(["kling"], ["omni_ref_video"])
+    with pytest.raises(cli._KlingCLIError, match="Insufficient credits") as caught:
+        cli.KlingOmni3CLI._run_cli(["kling"], ["omni_ref_video"])
     assert caught.value.rejected
 
 
@@ -88,7 +88,7 @@ def test_cli_error_retains_explanation(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_model_is_checked_without_switching(
     models: object, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    instance = cli.KlingOmniCLIOperator(Mock(), NodeId("kling"))
+    instance = cli.KlingOmni3CLI(Mock(), NodeId("kling"))
     monkeypatch.setattr(instance, "_run_cli", Mock(return_value={
         "availableModels": {"omni_ref_video": models},
     }))
@@ -98,7 +98,7 @@ def test_model_is_checked_without_switching(
 
 
 def test_submission_polling_and_refresh(
-    operator: cli.KlingOmniCLIOperator, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    operator: cli.KlingOmni3CLI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run = Mock(side_effect=[
         {"generationId": "task-1"},
@@ -121,10 +121,10 @@ def test_submission_polling_and_refresh(
 
 @pytest.mark.parametrize("rejected", [True, False])
 def test_rejection_vs_uncertain_submission(
-    operator: cli.KlingOmniCLIOperator, tmp_path: Path,
+    operator: cli.KlingOmni3CLI, tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch, rejected: bool,
 ) -> None:
-    monkeypatch.setattr(operator, "_run_cli", Mock(side_effect=cli._CLIError("failure", rejected=rejected)))
+    monkeypatch.setattr(operator, "_run_cli", Mock(side_effect=cli._KlingCLIError("failure", rejected=rejected)))
     output = tmp_path / "video.mp4"
     with pytest.raises(RuntimeError, match="cleared" if rejected else "retained"):
         generation(operator, output)
@@ -132,7 +132,7 @@ def test_rejection_vs_uncertain_submission(
 
 
 def test_pending_submission_cannot_be_submitted_again(
-    operator: cli.KlingOmniCLIOperator, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    operator: cli.KlingOmni3CLI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     output = tmp_path / "video.mp4"
     operator._write_job(operator._job_path(output), {"version": 1, "generation_id": None})
@@ -144,7 +144,7 @@ def test_pending_submission_cannot_be_submitted_again(
 
 
 def test_resume_needs_no_upstream_inputs(
-    operator: cli.KlingOmniCLIOperator, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    operator: cli.KlingOmni3CLI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     output = tmp_path / "video.mp4"
     operator._write_job(operator._job_path(output), {"version": 1, "generation_id": "existing"})
@@ -158,7 +158,7 @@ def test_resume_needs_no_upstream_inputs(
 
 
 def test_download_failure_keeps_task_for_resume(
-    operator: cli.KlingOmniCLIOperator, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    operator: cli.KlingOmni3CLI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     output = tmp_path / "video.mp4"
     operator._write_job(operator._job_path(output), {"version": 1, "generation_id": "existing"})
@@ -172,7 +172,7 @@ def test_download_failure_keeps_task_for_resume(
 
 
 def test_short_video_is_rejected_before_submission(
-    operator: cli.KlingOmniCLIOperator, tmp_path: Path,
+    operator: cli.KlingOmni3CLI, tmp_path: Path,
 ) -> None:
     with pytest.raises(ValueError, match="at least 90 frames"):
         list(operator._generate(base=Mock(), refs=Mock(), prompt="test",
@@ -180,7 +180,7 @@ def test_short_video_is_rejected_before_submission(
     operator._check_model.assert_not_called()
 
 
-def test_preview_uses_base_without_generating(operator: cli.KlingOmniCLIOperator, tmp_path: Path) -> None:
+def test_preview_uses_base_without_generating(operator: cli.KlingOmni3CLI, tmp_path: Path) -> None:
     image = np.zeros((2, 2, 4), dtype=np.float32)
     base = Mock(return_value=image)
     render = operator(base, "test", tmp_path / "missing.mp4", Mock())

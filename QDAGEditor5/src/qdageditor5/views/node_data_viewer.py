@@ -60,7 +60,6 @@ class NodeDataViewer(QWidget):
         self._placeholder = QLabel("- no selection -", alignment=Qt.AlignmentFlag.AlignCenter)
         self._layout.addWidget(self._placeholder)
 
-
     def setDisplayColumn(self, column: int) -> None:
         if column == self._column:
             return

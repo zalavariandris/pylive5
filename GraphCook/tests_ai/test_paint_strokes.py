@@ -6,9 +6,8 @@ from pytestqt.qtbot import QtBot
 from qtpy.QtCore import QPointF, Qt
 from qtpy.QtGui import QColor, QPainterPath, QPen
 
-from GraphCook.examples.qt_integration.async_staged_qdageditor6 import (
-    EngineView, PaintEditor, json_decode, json_encode,
-)
+from graphcook.gui.main import ChefSessionView, json_decode, json_encode
+from graphcook.gui.viewer_panel import PaintEditor
 from graphcook.engine.staged_observable_engine4 import (
     ExecutionSession, NodeId, OperatorHandle, StagedGraphExecutorStrategy, SucceededStatus,
 )
@@ -79,7 +78,7 @@ def test_graphcook_draw_resize_erase_and_reopen(qtbot: QtBot) -> None:
     )
     node = NodeId("paint")
     session.add_node(node, OperatorHandle("Paint"))
-    view = EngineView(session)
+    view = ChefSessionView(session)
     qtbot.addWidget(view)
     view.resize(1500, 700)
     view.show()

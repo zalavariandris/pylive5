@@ -62,8 +62,6 @@ class DocumentEntry(Generic[DocumentT]):
 from abc import abstractmethod
 
 
-
-
 class PlaceholderWidget(QWidget):
     """Display shared menu actions as a centered column of buttons."""
 

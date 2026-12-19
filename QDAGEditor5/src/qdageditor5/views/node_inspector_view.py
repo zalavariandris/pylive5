@@ -108,6 +108,7 @@ class QExpressionDialog(QDialog):
 
 class NodeInspectorView(QFrame):
     EMPTY = None
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFrameStyle(QFrame.Shape.StyledPanel | QFrame.Shadow.Raised)
@@ -180,6 +181,8 @@ class NodeInspectorView(QFrame):
         if model is self._model:
             return
 
+        self.setSelectionModel(None)
+
         for signal, slot in self._model_connections:
             signal.disconnect(slot)
 
@@ -237,6 +240,23 @@ class NodeInspectorView(QFrame):
         current = selection_model.currentNode() if selection_model is not None else None
         self._on_current_node_changed(current, self._current_node)
 
+    def _rebuild_inlets_form(self) -> None:
+        self._clear_inlets_form()
+
+        if self._current_node is not None:
+            self._build_inlets_form()
+
+    def setDelegate(self, delegate: NodeInspectorDelegate) -> None:
+        if delegate is self._delegate:
+            return
+
+        self._delegate = delegate
+        self._delegate.EMPTY = self.EMPTY
+        self._rebuild_inlets_form()
+
+    def delegate(self) -> NodeInspectorDelegate:
+        return self._delegate
+
     def setCurrentNode(self, node: NodeName | None) -> None:
         if self._selection_model is None:
             if node is not None:
@@ -263,10 +283,17 @@ class NodeInspectorView(QFrame):
         for signal, handler in self._editor_connections:
             signal.disconnect(handler)
         self._editor_connections.clear()
+
+        for inlet, editor in self._editors.items():
+            self._inlet_stacks[inlet].removeWidget(editor)
+            editor.setParent(None)
+            self._delegate.destroyEditor(self._model, self._current_node, inlet, editor)
+
         self._editors.clear()
         self._labels.clear()
         self._inlet_stacks.clear()
         self._connection_labels.clear()
+
         while self._inlets_form.rowCount():
             self._inlets_form.removeRow(0)
 
@@ -439,8 +466,7 @@ class NodeInspectorView(QFrame):
 
     def _handle_inlets_reset(self, node: NodeName) -> None:
         if node == self._current_node:
-            self._clear_inlets_form()
-            self._build_inlets_form()
+            self._rebuild_inlets_form()
 
     def _handle_inlet_data_change(
         self, node: NodeName, inlets: tuple[InletName, ...], roles: list[int],
@@ -459,5 +485,3 @@ class NodeInspectorView(QFrame):
         if self._current_node is not None:
             for inlet in self._editors:
                 self._update_inlet_presentation(self._current_node, inlet)
-
-
